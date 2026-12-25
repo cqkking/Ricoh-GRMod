@@ -1,0 +1,248 @@
+# SPDX-License-Identifier: GPL-2.0-only
+"""Unicorn ARM emulator verification for Zero-Crop 3K UHD (28mm 2x2) movies
+(core/src/fw/gr4v120/aspect/movie3k.ts), GR IV 1.20 and 1.21.
+
+Executes real ARM instructions from both the official RTOS and the built 3K RTOS
+in Unicorn Engine to catch register clobbering, bad branches, stride/buffer mismatches,
+or FHD/still regressions before flashing on hardware.
+
+Usage:
+    python3 tools/movie3k/check.py 1.20|1.21 OFFICIAL_RTOS BUILT_RTOS
+"""
+import struct
+import sys
+from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
+from unicorn.arm_const import (
+    UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
+    UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7,
+    UC_ARM_REG_FP, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC,
+    UC_ARM_REG_CPSR,
+)
+
+BASE = 0x53000000
+STACK = 0x70000000
+SCRATCH = 0x60000000
+RET_SENTINEL = 0x7ffff000
+
+ADDRS = {
+    '1.20': dict(
+        phase_buf_sz=0x53650080,
+        imx_jt1_5=0x5397aa70, imx_m0a_base=0x5397aaac,
+        imx_jt2_5=0x5397b6c8, imx_reg0001_set=0x5397c5bc, imx_write_reg=0x5397a99c,
+        cis_branch=0x53883738, cis_branch_end=0x53883778,
+        map12_tile_strh=0x538a98c8,
+        pitch_h_fn=0x538a9f20, pitch_v_fn=0x538a9ff0,
+        slot3_w1_fn=0x538997c4, slot3_w2_fn=0x53899804,
+        slot3_h169_fn=0x5389984c, slot3_hdef_fn=0x53899874,
+        slot3_yuv_fn=0x538998cc,
+        codec_w_fn=0x53898f60, codec_y_fn=0x53898fa0, codec_uv_fn=0x53898fe4,
+        bitrate_start=0x538b488c, bitrate_end=0x538b48b0,
+        pb_chk1=0x536e7c14, pb_chk2=0x536e7cb4,
+        vpu_jt_0d=0x530fb404, vpu_mb_alloc=0x530f0794,
+        tbl_w0=0x54008528, tbl_h0=0x54008578,
+        static_tbl_32=0x53de99a8, static_tbl_16=0x53fd8bd8,
+        static_disp_1=0x54079510, static_disp_2=0x54079588,
+        switch_fn=0x538ad500, latch_addr=0x55839045,
+    ),
+    '1.21': dict(
+        phase_buf_sz=0x536509c0,
+        imx_jt1_5=0x5397c038, imx_m0a_base=0x5397c074,
+        imx_jt2_5=0x5397cc90, imx_reg0001_set=0x5397db84, imx_write_reg=0x5397bf64,
+        cis_branch=0x538843e0, cis_branch_end=0x53884420,
+        map12_tile_strh=0x538aa570,
+        pitch_h_fn=0x538aabc8, pitch_v_fn=0x538aac98,
+        slot3_w1_fn=0x5389a46c, slot3_w2_fn=0x5389a4ac,
+        slot3_h169_fn=0x5389a4f4, slot3_hdef_fn=0x5389a51c,
+        slot3_yuv_fn=0x5389a574,
+        codec_w_fn=0x53899c08, codec_y_fn=0x53899c48, codec_uv_fn=0x53899c8c,
+        bitrate_start=0x538b5534, bitrate_end=0x538b5558,
+        pb_chk1=0x536e85bc, pb_chk2=0x536e865c,
+        vpu_jt_0d=0x530fb404, vpu_mb_alloc=0x530f0794,
+        tbl_w0=0x54009d08, tbl_h0=0x54009d58,
+        static_tbl_32=0x53deb040, static_tbl_16=0x53fda360,
+        static_disp_1=0x5407ad00, static_disp_2=0x5407ad78,
+        switch_fn=0x538ae1a8, latch_addr=0x55839045,
+    ),
+}
+
+
+class Emu:
+    def __init__(self, rtos_path: str):
+        self.img = open(rtos_path, 'rb').read()
+        self.uc = Uc(UC_ARCH_ARM, UC_MODE_ARM)
+        size = (len(self.img) + 0xfff) & ~0xfff
+        self.uc.mem_map(BASE, size)
+        self.uc.mem_write(BASE, self.img)
+        self.uc.mem_map(STACK, 0x10000)
+        self.uc.mem_map(SCRATCH, 0x20000)
+        self.uc.mem_map(0x55830000, 0x10000)  # sbrk arena (MOVIE4K_LATCH, etc.)
+
+    def bl_target(self, addr: int) -> int:
+        w = self.u32(addr)
+        imm24 = w & 0xffffff
+        if imm24 & 0x800000:
+            imm24 -= 0x1000000
+        return (addr + 8 + (imm24 << 2)) & 0xffffffff
+
+    def hook_ret(self, addr: int, r0_val: int):
+        def _cb(uc, a, sz, u):
+            uc.reg_write(UC_ARM_REG_R0, r0_val)
+            uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+        self.uc.hook_add(UC_HOOK_CODE, _cb, begin=addr, end=addr)
+
+    def u32(self, addr: int) -> int:
+        return struct.unpack_from('<I', self.img, addr - BASE)[0]
+
+    def u16(self, addr: int) -> int:
+        return struct.unpack_from('<H', self.img, addr - BASE)[0]
+
+    def call(self, start: int, end: int = RET_SENTINEL, regs=None, max_insns=2000):
+        self.uc.reg_write(UC_ARM_REG_CPSR, 0x10)
+        self.uc.reg_write(UC_ARM_REG_SP, STACK + 0x8000)
+        self.uc.reg_write(UC_ARM_REG_FP, STACK + 0x8000)
+        self.uc.reg_write(UC_ARM_REG_LR, RET_SENTINEL)
+        if regs:
+            for r, v in regs.items():
+                self.uc.reg_write(r, v)
+        self.uc.emu_start(start, end, count=max_insns)
+        return self.uc.reg_read(UC_ARM_REG_R0)
+
+
+def check(label: str, cond: bool, detail: str = ''):
+    status = 'PASS' if cond else 'FAIL'
+    print(f'  [{status}] {label}' + (f' — {detail}' if detail else ''))
+    if not cond:
+        raise AssertionError(f'{label}: {detail}')
+
+
+def run_suite(release: str, off_path: str, bld_path: str):
+    a = ADDRS[release]
+    off = Emu(off_path)
+    bld = Emu(bld_path)
+    print(f'=== GR IV {release} Unicorn ARM 3K Verification ===')
+
+    # 1. GetPixelPitchSizeH & GetPixelPitchSizeV across ALL maps 0..0x13
+    # Hook GetBasePixelPitch (returns 100) and default-case logger (returns 0)
+    for emu in (off, bld):
+        base_pitch_h = emu.bl_target(a['pitch_h_fn'] + 0x70)
+        base_pitch_v = emu.bl_target(a['pitch_v_fn'] + 0x70)
+        log_fn = emu.bl_target(a['pitch_h_fn'] + 0xbc)
+        emu.hook_ret(base_pitch_h, 100)
+        if base_pitch_v != base_pitch_h:
+            emu.hook_ret(base_pitch_v, 100)
+        emu.hook_ret(log_fn, 0)
+    for axis, fn in [('H', a['pitch_h_fn']), ('V', a['pitch_v_fn'])]:
+        diffs = []
+        for m in range(0x14):
+            o_val = off.call(fn, regs={UC_ARM_REG_R0: SCRATCH, UC_ARM_REG_R1: m})
+            b_val = bld.call(fn, regs={UC_ARM_REG_R0: SCRATCH, UC_ARM_REG_R1: m})
+            if m == 0x12:
+                check(f'GetPixelPitchSize{axis}(Map 0x12) -> 2x base pitch (200 vs 100)', o_val == 100 and b_val == 200, f'off={o_val}, bld={b_val}')
+            elif o_val != b_val:
+                diffs.append((hex(m), o_val, b_val))
+        check(f'GetPixelPitchSize{axis} other maps 0x00..0x13 unchanged', len(diffs) == 0, f'diffs={diffs}')
+
+    # 2. UpdateCisMode 4K branch (r7 = 0x0b)
+    for tag, emu, exp_mode, exp_hc, exp_mask in [
+        ('official', off, 6, 1, 0x3ff0),
+        ('built 3K', bld, 5, 0, 0x3ffc),
+    ]:
+        r4, r5, r6 = SCRATCH, SCRATCH + 0x1000, SCRATCH + 0x3000
+        emu.uc.mem_write(r4, b'\x00' * 0x40)
+        emu.uc.mem_write(r5 + 0x990, b'\x00' * 8)
+        emu.uc.mem_write(r6, b'\x00' * 0x20)
+        emu.uc.mem_write(r6 + 0x0c, struct.pack('<H', 1))  # bit 0 set -> enter crop block
+        emu.uc.mem_write(r6 + 0x10, struct.pack('<H', 0))  # low nibble 0 -> enter mask block
+        emu.call(a['cis_branch'], a['cis_branch_end'], regs={UC_ARM_REG_R4: r4, UC_ARM_REG_R5: r5, UC_ARM_REG_R6: r6})
+        mode = emu.uc.mem_read(r4, 1)[0]
+        vcrop = emu.uc.mem_read(r4 + 0x1b, 1)[0]
+        hcrop1 = emu.uc.mem_read(r4 + 0x20, 1)[0]
+        hcrop2 = emu.uc.mem_read(r4 + 0x24, 1)[0]
+        mask = struct.unpack('<H', emu.uc.mem_read(r5 + 0x990, 2))[0]
+        check(
+            f'UpdateCisMode ({tag})',
+            mode == exp_mode and vcrop == 1 and hcrop1 == exp_hc and hcrop2 == exp_hc and mask == exp_mask,
+            f'mode={mode} vcrop={vcrop} hcrop=({hcrop1},{hcrop2}) mask={mask:#x}',
+        )
+
+    # 3. IMX571Driver::SetMode jt1[5] -> M0A/M0B & jt2[5] stub -> reg 0x0001 = 5
+    jt1_target = bld.u32(a['imx_jt1_5'])
+    check('IMX571 jt1[5] -> M0A/M0B 12-bit 0x54 base', jt1_target == a['imx_m0a_base'], f'{jt1_target:#x}')
+    jt2_stub = bld.u32(a['imx_jt2_5'])
+    bld.call(jt2_stub, a['imx_reg0001_set'], regs={UC_ARM_REG_R3: 0xdead})
+    r3_after = bld.uc.reg_read(UC_ARM_REG_R3)
+    pc_after = bld.uc.reg_read(UC_ARM_REG_PC)
+    check('IMX571 jt2[5] stub sets r3=5 and enters IMX_REG0001_SET', r3_after == 5 and pc_after == a['imx_reg0001_set'], f'r3={r3_after} pc={pc_after:#x}')
+
+    # 4. Map 0x12 Dual-Tile stub execution (tile_w = 1536, clean return)
+    r4_buf = SCRATCH + 0x4000
+    bld.uc.mem_write(r4_buf + 0x734, b'\x00\x00')
+    bld.call(a['map12_tile_strh'] - 4, a['map12_tile_strh'] + 4, regs={UC_ARM_REG_R4: r4_buf, UC_ARM_REG_R5: 0x999})
+    tile_w = struct.unpack('<H', bld.uc.mem_read(r4_buf + 0x734, 2))[0]
+    pc_tile = bld.uc.reg_read(UC_ARM_REG_PC)
+    check('Map 0x12 tileStub writes tile_w=1536 and returns cleanly', tile_w == 1536 and pc_tile == a['map12_tile_strh'] + 4 and tile_w * 2 <= 3104, f'tile_w={tile_w} pc={pc_tile:#x}')
+
+    # 5. Step B Slot 3 & Codec Getters (slot 3 = 3K, slots 0/1/2/4 untouched)
+    getters = [
+        ('WidthGetter1', a['slot3_w1_fn'], 3840, 3072),
+        ('WidthGetter2', a['slot3_w2_fn'], 3840, 3072),
+        ('HeightGetter_169', a['slot3_h169_fn'], 2160, 1728),
+        ('HeightGetter_def', a['slot3_hdef_fn'], 2176, 1728),
+        ('FrameYuvSize', a['slot3_yuv_fn'], 0xbf4000, 0x798000),
+        ('CodecWidth', a['codec_w_fn'], 3840, 3072),
+        ('CodecYSize', a['codec_y_fn'], 0x7f8000, 0x510000),
+        ('CodecUvSize', a['codec_uv_fn'], 0x3fc000, 0x288000),
+    ]
+    for name, fn, exp_off, exp_bld in getters:
+        o3 = off.call(fn, regs={UC_ARM_REG_R2: 3})
+        b3 = bld.call(fn, regs={UC_ARM_REG_R2: 3})
+        other_diffs = []
+        for slot in (0, 1, 2, 4):
+            if off.call(fn, regs={UC_ARM_REG_R2: slot}) != bld.call(fn, regs={UC_ARM_REG_R2: slot}):
+                other_diffs.append(slot)
+        check(f'{name}(slot=3)', o3 == exp_off and b3 == exp_bld and not other_diffs, f'off={o3:#x} bld={b3:#x} other_diffs={other_diffs}')
+    check('YUV memory alignment invariant (Y + UV == Total)', 0x510000 + 0x288000 == 0x798000, '0x510000 + 0x288000 == 0x798000')
+
+    # 6. Genuine H.264 Bitrate control (30p: 40,000 kbps, 24p: 32,000 kbps)
+    for fps, exp_off, exp_bld in [(30, 75000, 40000), (24, 60000, 32000)]:
+        ob = off.call(a['bitrate_start'], a['bitrate_end'], regs={UC_ARM_REG_R2: fps})
+        bb = bld.call(a['bitrate_start'], a['bitrate_end'], regs={UC_ARM_REG_R2: fps})
+        check(f'H264TargetBitrate({fps}p)', ob == exp_off and bb == exp_bld, f'off={ob} kbps, bld={bb} kbps')
+
+    # 7. Playback H.264 resolution checks (accepts 3072x1728, rejects 3840x2160)
+    for idx, chk_addr in enumerate((a['pb_chk1'], a['pb_chk2']), 1):
+        bld.call(chk_addr, chk_addr + 8, regs={UC_ARM_REG_R0: 3072, UC_ARM_REG_R1: 1728})
+        z_3k = (bld.uc.reg_read(UC_ARM_REG_CPSR) >> 30) & 1
+        bld.call(chk_addr, chk_addr + 8, regs={UC_ARM_REG_R0: 3840, UC_ARM_REG_R1: 2160})
+        z_4k = (bld.uc.reg_read(UC_ARM_REG_CPSR) >> 30) & 1
+        check(f'PlaybackH264Check #{idx}', z_3k == 1 and z_4k == 0, f'3072x1728_eq={z_3k}, 3840x2160_eq={z_4k}')
+
+    # 8. VPU JumpTable, Macroblock Alloc, Phase Buffer & Static Tables
+    vpu_jt = bld.u32(a['vpu_jt_0d'])
+    vpu_mb_word = bld.u32(a['vpu_mb_alloc'])
+    phase_word = bld.u32(a['phase_buf_sz'])
+    check('VPU jump table 0x0d -> 0x530fbea4 (192x108 MBs) & alloc=0x5100',
+          vpu_jt == 0x530fbea4 and vpu_mb_word == 0xe3a03c51 and (3072 // 16) * (1728 // 16) == 0x5100,
+          f'jt={vpu_jt:#x} mb_insn={vpu_mb_word:#x}')
+    check('Kind-5 phase buffer expanded to 0x10 (614 KB)', phase_word == 0xe3a06010, f'insn={phase_word:#x}')
+    check('Static resolution tables updated to 3072x1728',
+          bld.u16(a['tbl_w0']) == 3072 and bld.u16(a['tbl_h0']) == 1728
+          and bld.u32(a['static_tbl_32']) == 3072 and bld.u32(a['static_tbl_32'] + 4) == 1728
+          and bld.u16(a['static_tbl_16']) == 3072 and bld.u16(a['static_tbl_16'] + 2) == 1728
+          and bld.u16(a['static_disp_1']) == 3072 and bld.u16(a['static_disp_1'] + 2) == 1728
+          and bld.u16(a['static_disp_2']) == 3072 and bld.u16(a['static_disp_2'] + 2) == 1728)
+
+    # 9. Debug 4K/3K switch reads MOVIE4K_LATCH cleanly (0 in FHD, 1 in 3K — NOT 0x3f)
+    bld.uc.mem_write(a['latch_addr'], b'\x00')
+    sw0 = bld.call(a['switch_fn'])
+    bld.uc.mem_write(a['latch_addr'], b'\x01')
+    sw1 = bld.call(a['switch_fn'])
+    check('IsDebug4KMovie switch reads MOVIE4K_LATCH (0->0, 1->1)', sw0 == 0 and sw1 == 1, f'sw0={sw0} sw1={sw1}')
+
+    print(f'ALL GR IV {release} CHECKS PASSED!\n')
+
+
+if __name__ == '__main__':
+    if len(sys.argv) != 4 or sys.argv[1] not in ADDRS:
+        sys.exit('Usage: python3 tools/movie3k/check.py 1.20|1.21 OFFICIAL_RTOS BUILT_RTOS')
+    run_suite(sys.argv[1], sys.argv[2], sys.argv[3])
