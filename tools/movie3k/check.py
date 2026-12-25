@@ -15,7 +15,7 @@ from unicorn import Uc, UC_ARCH_ARM, UC_MODE_ARM, UC_HOOK_CODE
 from unicorn.arm_const import (
     UC_ARM_REG_R0, UC_ARM_REG_R1, UC_ARM_REG_R2, UC_ARM_REG_R3,
     UC_ARM_REG_R4, UC_ARM_REG_R5, UC_ARM_REG_R6, UC_ARM_REG_R7,
-    UC_ARM_REG_FP, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC,
+    UC_ARM_REG_R9, UC_ARM_REG_FP, UC_ARM_REG_SP, UC_ARM_REG_LR, UC_ARM_REG_PC,
     UC_ARM_REG_CPSR,
 )
 
@@ -31,6 +31,7 @@ ADDRS = {
         imx_jt2_5=0x5397b6c8, imx_reg0001_set=0x5397c5bc, imx_write_reg=0x5397a99c,
         cis_branch=0x53883738, cis_branch_end=0x53883778,
         map12_tile_strh=0x538a98c8,
+        map12_slvsec_bits=0x538aad30, map12_slvsec_ret=0x538aa3d0,
         pitch_h_fn=0x538a9f20, pitch_v_fn=0x538a9ff0,
         slot3_w1_fn=0x538997c4, slot3_w2_fn=0x53899804,
         slot3_h169_fn=0x5389984c, slot3_hdef_fn=0x53899874,
@@ -50,6 +51,7 @@ ADDRS = {
         imx_jt2_5=0x5397cc90, imx_reg0001_set=0x5397db84, imx_write_reg=0x5397bf64,
         cis_branch=0x538843e0, cis_branch_end=0x53884420,
         map12_tile_strh=0x538aa570,
+        map12_slvsec_bits=0x538ab9d8, map12_slvsec_ret=0x538ab078,
         pitch_h_fn=0x538aabc8, pitch_v_fn=0x538aac98,
         slot3_w1_fn=0x5389a46c, slot3_w2_fn=0x5389a4ac,
         slot3_h169_fn=0x5389a4f4, slot3_hdef_fn=0x5389a51c,
@@ -238,6 +240,26 @@ def run_suite(release: str, off_path: str, bld_path: str):
     bld.uc.mem_write(a['latch_addr'], b'\x01')
     sw1 = bld.call(a['switch_fn'])
     check('IsDebug4KMovie switch reads MOVIE4K_LATCH (0->0, 1->1)', sw0 == 0 and sw1 == 1, f'sw0={sw0} sw1={sw1}')
+
+    # 10. Map 0x12 SLVS-EC receiver bit depth: 10-bit (#1) -> 12-bit (#4)
+    def run_slvsec_bits(emu: Emu):
+        sb = SCRATCH + 0x4000
+        emu.uc.mem_write(sb, b'\x00' * 0x1000)
+        for i in range(4):
+            d_a = sb + 0x200 + i * 0x80
+            d_b = sb + 0x600 + i * 0x80
+            emu.uc.mem_write(sb + 0xc8 + i * 4, struct.pack('<I', d_a))
+            emu.uc.mem_write(sb + 0xd8 + i * 4, struct.pack('<I', d_b))
+        emu.call(a['map12_slvsec_bits'], a['map12_slvsec_ret'], regs={UC_ARM_REG_R9: sb})
+        vals_a = [emu.uc.mem_read(sb + 0x200 + i * 0x80 + 0x28, 1)[0] for i in range(4)]
+        vals_b = [emu.uc.mem_read(sb + 0x600 + i * 0x80 + 0x42, 1)[0] for i in range(4)]
+        return vals_a, vals_b
+
+    off_a, off_b = run_slvsec_bits(off)
+    bld_a, bld_b = run_slvsec_bits(bld)
+    check('Map 0x12 SLVS-EC receiver bit depth: 10-bit (#1) -> 12-bit (#4)',
+          off_a == [1, 1, 1, 1] and off_b == [1, 1, 1, 1] and bld_a == [4, 4, 4, 4] and bld_b == [4, 4, 4, 4],
+          f'off=({off_a},{off_b}) bld=({bld_a},{bld_b})')
 
     print(f'ALL GR IV {release} CHECKS PASSED!\n')
 

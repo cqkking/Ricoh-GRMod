@@ -80,6 +80,7 @@ const MAP12_VSTART = byRelease({ '1.20': 0x538a9944, '1.21': 0x538aa5ec });
 const MAP12_WIN0 = byRelease({ '1.20': 0x538a9954, '1.21': 0x538aa5fc });
 const MAP12_TOT_H = byRelease({ '1.20': 0x538a996c, '1.21': 0x538aa614 });
 const MAP12_TILE_STRH = byRelease({ '1.20': 0x538a98c8, '1.21': 0x538aa570 });
+const MAP12_SLVSEC_BITS = byRelease({ '1.20': 0x538aad30, '1.21': 0x538ab9d8 });
 
 const PITCH_H_JT12 = byRelease({ '1.20': 0x538a9f84, '1.21': 0x538aac2c });
 const PITCH_H_ORIG = byRelease({ '1.20': 0x538a9f8c, '1.21': 0x538aac34 });
@@ -155,6 +156,9 @@ export function installMovie3k(patch: Patch): void {
     branchWord(at + 8, MAP12_TILE_STRH + 4),
   ], 16);
   patchWord(patch, MAP12_TILE_STRH, 0xe18450b1, branchWord(MAP12_TILE_STRH, tileStub), '3K 2x2: Map 0x12 Dual-Tile width = 1536');
+
+  // P5b: LiveView Map 0x12 SLVS-EC receiver bit depth: 10-bit (#1) -> 12-bit (#4) to match Readout mode 5
+  patchWord(patch, MAP12_SLVSEC_BITS, 0xe3a01001, 0xe3a01004, '3K 2x2: Map 0x12 SLVS-EC receiver 12-bit (mov r1, #4)');
 
   // P6: GetPixelPitchSizeH/V Map 0x12 only -> 2x2
   const pitchHStub = patch.append((at) => [
