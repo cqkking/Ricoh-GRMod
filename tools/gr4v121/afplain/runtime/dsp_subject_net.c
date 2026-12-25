@@ -40,6 +40,7 @@
 #define RESP_BUF_VA           0x52c00040u
 #define DSP_STATUS_VA         0x52c00100u
 #define DSP_DESC_VA           0x52c00200u
+#define DSP_DUMP_VA           0x52c10000u
 
 #define DSP_STATUS_MAGIC      0x44535032u /* "DSP2" */
 #define DSP_POLL_MAX_CYCLES   90000000u   /* ~200 ms @ 450 MHz */
@@ -521,6 +522,56 @@ static int scan_heatmap_k3(uint32_t orient, uint32_t luma_var,
   return SUBJ_BLANK;
 }
 
+
+/* Snapshot active 56x38 RGB + exact Q10 int16 heatmap to DSP_DUMP_VA (19,184 B)
+ * for MakerNote tag 0xc7a4 offline replay & threshold tuning. */
+static void save_dsp_dump(uint32_t orient, uint32_t luma_var,
+                          volatile struct dsp_runtime_status *st) {
+  volatile uint8_t *dst = (volatile uint8_t *)DSP_DUMP_VA;
+  const volatile uint8_t *pr = (const volatile uint8_t *)(TENSOR_IN_VA + 0x0000u);
+  const volatile uint8_t *pg = (const volatile uint8_t *)(TENSOR_IN_VA + 0x0e00u);
+  const volatile uint8_t *pb = (const volatile uint8_t *)(TENSOR_IN_VA + 0x1c00u);
+  const volatile int16_t *hm0 = (const volatile int16_t *)(HEATMAP_OUT_VA + 0x0000u);
+  const volatile int16_t *hm1 = (const volatile int16_t *)(HEATMAP_OUT_VA + 0x1c00u);
+  const volatile int16_t *hm2 = (const volatile int16_t *)(HEATMAP_OUT_VA + 0x3800u);
+
+  /* Clear magic first so concurrent readers never see a half-written dump */
+  wr32(DSP_DUMP_VA + 0u, 0u);
+  wr32(DSP_DUMP_VA + 4u, 0u);
+  wr32(DSP_DUMP_VA + 8u, 1u | ((orient & 0xffffu) << 16));
+  wr32(DSP_DUMP_VA + 12u, st->runs);
+  wr32(DSP_DUMP_VA + 16u, st->last_cycles);
+  wr32(DSP_DUMP_VA + 20u, (st->last_err & 0xffffu) | ((st->last_tier & 0xffffu) << 16));
+  wr32(DSP_DUMP_VA + 24u, (st->last_other & 0xffffu) | ((st->last_local_cnt & 0xffffu) << 16));
+  wr32(DSP_DUMP_VA + 28u, luma_var);
+
+  volatile uint8_t *rgb_out = dst + 32u;
+  volatile int16_t *hm_out = (volatile int16_t *)(dst + 32u + 56u * LB_ACTIVE_H * 3u);
+  uint32_t ar, sc, p = 0u;
+  for (ar = 0u; ar < LB_ACTIVE_H; ar++) {
+    uint32_t sr = LB_ROW_MIN + ar;
+    for (sc = 0u; sc < 56u; sc++) {
+      uint32_t tr, tc, idx;
+      if (orient == 0u)      { tr = sr;       tc = sc; }
+      else if (orient == 1u) { tr = 55u - sc; tc = sr; }
+      else if (orient == 2u) { tr = 55u - sr; tc = 55u - sc; }
+      else                   { tr = sc;       tc = 55u - sr; }
+      idx = (tr << 6) + tc;
+      rgb_out[p * 3u + 0u] = pr[idx];
+      rgb_out[p * 3u + 1u] = pg[idx];
+      rgb_out[p * 3u + 2u] = pb[idx];
+      hm_out[p * 3u + 0u] = hm0[idx];
+      hm_out[p * 3u + 1u] = hm1[idx];
+      hm_out[p * 3u + 2u] = hm2[idx];
+      p++;
+    }
+  }
+  dmb();
+  /* Publish magic "GRDSPDMP" last */
+  dst[0] = 'G'; dst[1] = 'R'; dst[2] = 'D'; dst[3] = 'S';
+  dst[4] = 'P'; dst[5] = 'D'; dst[6] = 'M'; dst[7] = 'P';
+}
+
 int subj_check(const uint8_t *model, uint32_t model_bytes, struct subj_header *copy) {
   (void)model;
   (void)model_bytes;
@@ -567,5 +618,7 @@ int subj_run(const uint8_t *rgb, const uint8_t *model, uint32_t model_bytes,
     return SUBJ_BLANK;
   }
 
-  return scan_heatmap_k3(orient, luma_var, st, out);
+  int rc = scan_heatmap_k3(orient, luma_var, st, out);
+  save_dsp_dump(orient, luma_var, st);
+  return rc;
 }

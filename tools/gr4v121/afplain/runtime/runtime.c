@@ -491,6 +491,11 @@ static void photo(const struct s1_module_ctx*k,uintptr_t owner,uint32_t op){
   }
   (void)aft19_diag_append96_tag(maker,capacity,w,0xc7a2u);
  }
+ {const uint8_t*dp=(const uint8_t*)AFT19_DSP_DUMP_VA;
+  if(dp[0]=='G'&&dp[1]=='R'&&dp[2]=='D'&&dp[3]=='S'&&dp[4]=='P'&&dp[5]=='D'&&dp[6]=='M'&&dp[7]=='P'){
+   (void)aft19_diag_append_blob_tag(maker,capacity,dp,AFT19_DSP_DUMP_BYTES,AFT19_DSP_DUMP_TAG);
+  }
+ }
 }
 uint32_t af_s1_dispatch(uint32_t op,uintptr_t a,uintptr_t b,const struct s1_module_ctx*k){
  struct pl_state*s;uint32_t*r=(uint32_t*)a;(void)b;

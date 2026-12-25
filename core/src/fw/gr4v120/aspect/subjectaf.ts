@@ -70,7 +70,10 @@ function hooks(): HookSpec[] {
     const words = [...SAVE, ...args, op(n), ...CALL, ...RESTORE, ...(replay !== undefined ? [replay] : []), 0];
     return { name, op: n, site, kind, target, ...(replay !== undefined ? { replay } : {}), words, fixups: [15, 16, 17, 18, words.length - 1] };
   };
-  const setter: number[] = [...SAVE, ...RECORD_ARGS, 0xe1d200b4, 0xe30cc7a2, 0xe150000c, 0x0a000002, 0xe30cc7a3, 0xe150000c, 0x1a000010, op(7), ...CALL, ...RESTORE, 0xe3a00001, 0xe12fff1e, ...RESTORE, 0];
+  const setterCheck = release === '1.21'
+    ? [0xe1d200b4, 0xe30cc7a2, 0xe040000c, 0xe3500002, 0xe1a00000, 0xe1a00000, 0x8a000010] // protect 0xc7a2..0xc7a4
+    : [0xe1d200b4, 0xe30cc7a2, 0xe150000c, 0x0a000002, 0xe30cc7a3, 0xe150000c, 0x1a000010];
+  const setter: number[] = [...SAVE, ...RECORD_ARGS, ...setterCheck, op(7), ...CALL, ...RESTORE, 0xe3a00001, 0xe12fff1e, ...RESTORE, 0];
   const getter: number[] = [...SAVE, ...FRAME_ARGS, op(8), ...CALL, 0xe3500001, 0x0a00000a, ...RESTORE, 0xe590c02c, 0, ...RESTORE, 0xe12fff1e];
   const sound: number[] = [0xe92d5fff, 0xe1a0c00d, 0xe3cdd007, 0xe24dd010, 0xe58dc008, 0xe10fc000, 0xe58dc000, 0xe59dc008, 0xe59c0004, 0xe58d0004, 0xe59c0008, 0xe58d000c,
     ...FRAME_ARGS, op(26), ...CALL, 0xe3500001, 0x0a000004, 0xe59dc008, 0xe59d0004, 0xe58c0004, 0xe59d000c, 0xe58c0008, 0xe59dc000, 0xe12cf00c, 0xe59dc008, 0xe1a0d00c, 0xe8bd5fff, 0];

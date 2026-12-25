@@ -18,6 +18,7 @@ from unicorn import UC_HOOK_CODE
 from unicorn.arm_const import *
 spec=importlib.util.spec_from_file_location('rd',here.parent/'metadata/read_plain.py');rd=importlib.util.module_from_spec(spec);spec.loader.exec_module(rd)
 e=fwemu.Emu();mu=e.mu;mu.mem_map(0x59600000,0x01000000);e.heap=0x59600000
+import dsp_mock;DSP_MOCK=dsp_mock.DspServiceMock(mu)
 mp=next(x for x in mb['maps']if x['origin']==0x54450000);DISPATCH=inst['module']+mp['symbols']['af_s1_dispatch']-mp['origin'];CTX=inst['context'];TRAMP=inst['nativeGetterTrampoline']
 U,F,SOUND,CAF,ST=0x550832a8,0x550873e4,0x55087450,0x550a56a4,0x55839080
 LP,C,B,M,POOL,I,REGS,OWNER,IFD,ENTRY,DATA,VEC,WAVE1,WAVE2,OUT,BADC,BADB,ENTRY2,DATA2=[0x60400000+i*0x10000 for i in range(19)];Y=0x62000000
