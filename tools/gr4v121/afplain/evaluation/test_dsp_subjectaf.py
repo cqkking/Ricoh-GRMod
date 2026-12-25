@@ -65,11 +65,21 @@ STACK_TOP = 0x7e100000
 SENTINEL  = 0x7e000010
 
 LOAD_DSP_FIXES = {
+    0x5398f740: 0xe3453210,
+    0x53990464: 0xe3453210,
+    0x53990540: 0xe345024e,
+    0x5399057c: 0xe345024f,
     0x539904a4: 0xe353000f,
     0x53990530: 0xe24b1040,
     0x53990534: 0xe1a00000,
     0x53990574: 0xe24b1040,
     0x53990580: 0xe1a00000,
+    0x5434177c: 0x445c3a43,
+    0x5434178c: 0x445c3a43,
+    0x5434179c: 0x445c3a43,
+    0x543cf660: 0x52100000,
+    0x543cf6ac: 0x00f00000,
+    0x543cf6b0: 0x51200000,
 }
 
 SUBJ_OK = 0
@@ -373,7 +383,7 @@ def main():
     for va, expected in LOAD_DSP_FIXES.items():
         actual = struct.unpack_from('<I', rtos_bytes, va - RTOS_BASE)[0]
         assert actual == expected, f'LoadDsp fix mismatch at {va:#x}: got {actual:#x}, want {expected:#x}'
-    print('[PASS] Test 1: All 5 GR IV v1.21 LoadDsp ROM bugfix words verified in patched-RTOS.bin')
+    print('[PASS] Test 1: All 15 GR IV v1.21 DSP ROM/Pool/String patch words verified in patched-RTOS.bin')
 
     h = DspHarness(rtos_bytes, manifest, keep_build)
 

@@ -43,8 +43,8 @@
 #define DSP_DUMP_VA           0x52c10000u
 
 #define DSP_STATUS_MAGIC      0x44535032u /* "DSP2" */
-#define DSP_POLL_MAX_CYCLES   90000000u   /* ~200 ms @ 450 MHz */
-#define DSP_POLL_MAX_ITERS    400000u     /* fallback cap if PMCCNTR is 0 */
+#define DSP_POLL_MAX_CYCLES   67500000u   /* ~150 ms @ 450 MHz */
+#define DSP_POLL_MAX_ITERS    60000u      /* ~150 ms fallback cap if PMCCNTR is 0 */
 
 /* ---- K-3 III Letterbox & Softmax constants ------------------------------- */
 #define IN_W                  96u
@@ -281,6 +281,9 @@ static int run_dsp_inference(volatile struct dsp_runtime_status *st) {
     ((fn_cache_t)V121_FLUSH_DCACHE)(cm, DSP_DESC_VA, (sizeof(K3_DESC) + 63u) & ~63u);
     if (!(rd32(svc + 4u) & 2u)) {
       uint32_t lret = ((fn_load_dsp_t)V121_LOAD_DSP)(svc, (uint32_t)'C', 0u, 0u);
+      if (lret != 1u && !(rd32(svc + 4u) & 2u)) {
+        lret = ((fn_load_dsp_t)V121_LOAD_DSP)(svc, (uint32_t)'I', 0u, 0u);
+      }
       if (lret != 1u && !(rd32(svc + 4u) & 2u)) {
         st->last_err = 2u;
         return -1;

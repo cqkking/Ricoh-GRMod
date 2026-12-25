@@ -102,13 +102,33 @@ function places() {
   };
 }
 
-/** GR IV 1.21 DspService::LoadDsp ROM bugfixes: allow SD drive C: (15) and read DF_ID_S.BIN / DF_IP.BIN from stack path buffer. */
+/**
+ * GR IV 1.21 CEVA-XM4 DSP ROM / Memory-Pool / String patches (15 words, verified against official v1.21 RTOS):
+ *  - Memory Pool swap: Pool[3] DspFw 0x51200000 -> 0x52100000, Pool[8] ImageAdjustWork 0x51600000 (18MB) -> 0x51200000 (15MB),
+ *    freeing 0x52100000..0x52ffffff for CEVA-XM4 firmware, weights, tensor/heatmap, and descriptors without colliding with live RAM.
+ *  - ChunkLoader & LoadDsp base address relocation: 0x5120 -> 0x5210, 0x515e -> 0x524e (DF_ID_S.BIN), 0x515f -> 0x524f (DF_IP.BIN).
+ *  - Drive letter strings "A:\DF_*.BIN" -> "C:\DF_*.BIN" (SD card) + LoadDsp drive-limit/stack-path bugfixes.
+ */
 const DSP_LOAD_FIX_121: readonly [addr: number, before: number, after: number, note: string][] = [
-  [0x539904a4, 0xe3530005, 0xe353000f, 'subject recognition (DSP): LoadDsp allow drive C: (SD card)'],
+  // ChunkLoader & LoadDsp base addresses (0x5120xxxx -> 0x5210xxxx)
+  [0x5398f740, 0xe3453120, 0xe3453210, 'subject recognition (DSP): ChunkLoader base 0x5120 -> 0x5210'],
+  [0x53990464, 0xe3453120, 0xe3453210, 'subject recognition (DSP): LoadDsp base 0x5120 -> 0x5210'],
+  [0x53990540, 0xe345015e, 0xe345024e, 'subject recognition (DSP): LoadDsp DF_ID_S.BIN dest 0x515e -> 0x524e'],
+  [0x5399057c, 0xe345015f, 0xe345024f, 'subject recognition (DSP): LoadDsp DF_IP.BIN dest 0x515f -> 0x524f'],
+  // LoadDsp drive limit and stack path buffer bugfixes
+  [0x539904a4, 0xe3530005, 0xe353000f, 'subject recognition (DSP): LoadDsp allow drive C:/I:'],
   [0x53990530, 0xe301179c, 0xe24b1040, 'subject recognition (DSP): LoadDsp DF_ID_S.BIN path uses stack buffer'],
   [0x53990534, 0xe3451434, 0xe1a00000, 'subject recognition (DSP): LoadDsp DF_ID_S.BIN path nop'],
   [0x53990574, 0xe301178c, 0xe24b1040, 'subject recognition (DSP): LoadDsp DF_IP.BIN path uses stack buffer'],
   [0x53990580, 0xe3451434, 0xe1a00000, 'subject recognition (DSP): LoadDsp DF_IP.BIN path nop'],
+  // Firmware path strings "A:\DF_*.BIN" -> "C:\DF_*.BIN"
+  [0x5434177c, 0x445c3a41, 0x445c3a43, 'subject recognition (DSP): path string A:\DF_EX.BIN -> C:\DF_EX.BIN'],
+  [0x5434178c, 0x445c3a41, 0x445c3a43, 'subject recognition (DSP): path string A:\DF_IP.BIN -> C:\DF_IP.BIN'],
+  [0x5434179c, 0x445c3a41, 0x445c3a43, 'subject recognition (DSP): path string A:\DF_ID_S.BIN -> C:\DF_ID_S.BIN'],
+  // Memory Pool Table swap: Pool[3] DspFw <-> Pool[8] ImageAdjustWork
+  [0x543cf660, 0x51200000, 0x52100000, 'subject recognition (DSP): Pool[3] DspFw base 0x51200000 -> 0x52100000'],
+  [0x543cf6ac, 0x01210000, 0x00f00000, 'subject recognition (DSP): Pool[8] ImageAdjustWork size 18MB -> 15MB'],
+  [0x543cf6b0, 0x51600000, 0x51200000, 'subject recognition (DSP): Pool[8] ImageAdjustWork base 0x51600000 -> 0x51200000'],
 ];
 
 const B = (at: number, to: number, link = false): number => (((link ? 0xeb000000 : 0xea000000) | (((to - (at + 8)) >> 2) & 0xffffff)) >>> 0);
