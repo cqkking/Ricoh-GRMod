@@ -224,6 +224,13 @@ describe('Video Recording Enhancements', () => {
     expect(store.movie3kOn()).toBe(true);
     expect(store.videoPlusOn()).toBe(false);
     expect(store.movie4kOn()).toBe(false);
+    expect(store.movieSrOn()).toBe(true);
+    expect(store.videoAfOn()).toBe(true);
+    store.setMovie3k(false);
+    expect(store.movie3kOn()).toBe(false);
+    expect(store.movieSrOn()).toBe(false);
+    expect(store.videoAfOn()).toBe(false);
+    store.setMovie3k(true);
     store.setVideoPlus(true);
     expect(store.videoPlusOn()).toBe(true);
     expect(store.movie3kOn()).toBe(false);

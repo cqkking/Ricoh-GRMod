@@ -30,9 +30,11 @@ describe('Zero-Crop 3K (28mm 2x2) movie patch', () => {
     expect(soloSummary.movie3k).toBe(true);
     expect(soloSummary.movie4k).toBeUndefined();
 
-    // 3. Build 3K combined with popular GRMod features (HLG, batteryPercent, movieExposure, hdrGainMap, directFlash)
+    // 3. Build 3K combined with Sensor-Shift Movie SR, Video Phase AF, Movie Exposure, HLG, etc.
     const combo = await eng.buildFirmware([], [], [], {
       movie3k: true,
+      movieSr: true,
+      videoAf: true,
       hlgPhoto: true,
       batteryPercent: true,
       movieExposure: true,
@@ -43,6 +45,8 @@ describe('Zero-Crop 3K (28mm 2x2) movie patch', () => {
     const comboSummary = await eng.inspect(combo.file);
     expect(comboSummary).toMatchObject({
       movie3k: true,
+      movieSr: true,
+      videoAf: true,
       hlgPhoto: true,
       batteryPercent: true,
       movieExposure: true,
