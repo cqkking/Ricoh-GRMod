@@ -80,6 +80,10 @@ for (const { version, path, HOOKS, FACE, HEAP, code } of releases) describe.skip
       }
       expect(FACE_BEFORE.map((_, i) => word(a, FACE + 4 * i))).toEqual(FACE_BEFORE);
       expect(FACE_AFTER.map((_, i) => word(b, FACE + 4 * i))).toEqual(FACE_AFTER);
+      if (version === '1.21') {
+        expect([word(b, 0x539904a4), word(b, 0x53990530), word(b, 0x53990534), word(b, 0x53990574), word(b, 0x53990580)])
+          .toEqual([0xe353000f, 0xe24b1040, 0xe1a00000, 0xe24b1040, 0xe1a00000]);
+      }
       // (with 4K movies and the movie AF, `movie4kaf.ts` puts its 512 bytes after these and the heap after them)
       const after4k = o.movie4k && o.videoAf ? 0x200 : 0;
       expect([word(a, HEAP), word(b, HEAP), word(b, HEAP + 4)]).toEqual([0xe3093080, 0xe3093280 + after4k, 0xe3453583]);
@@ -101,7 +105,8 @@ for (const { version, path, HOOKS, FACE, HEAP, code } of releases) describe.skip
         // Within the official image, against the same build without it, only the declared words differ.
         // (with 4K movies and the movie AF: the branches to `movie4kaf.ts`'s and `movie4k.ts`'s stubs, appended after this addition's, move with it)
         const m4k = !after4k ? [] : version === '1.20' ? [0x53a868f0, 0x53621f6c, 0x53664f28, 0x5365d660, 0x5365ea54, 0x5365ba0c, 0x53668118] : [0x53a87eb8, 0x536228ac, 0x53665868, 0x5365dfa0, 0x5365f394, 0x5365c34c, 0x53668a58];
-        const own = new Set([...HOOKS.map((h) => h[1]), FACE, FACE + 4, FACE + 8, HEAP, ZERO_FILL_END, ...m4k]);
+        const dsp121 = version === '1.21' ? [0x539904a4, 0x53990530, 0x53990534, 0x53990574, 0x53990580] : [];
+        const own = new Set([...HOOKS.map((h) => h[1]), FACE, FACE + 4, FACE + 8, HEAP, ZERO_FILL_END, ...dsp121, ...m4k]);
         const q = rtos(plain.file);
         const changed: string[] = [];
         for (let i = 0; i < a.length - 16; i += 4) if (!own.has(0x53000000 + i) && word(q, 0x53000000 + i) !== word(b, 0x53000000 + i)) changed.push((0x53000000 + i).toString(16));

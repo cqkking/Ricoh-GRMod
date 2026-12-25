@@ -1,0 +1,571 @@
+/* SPDX-License-Identifier: GPL-2.0-only */
+/*
+ * CEVA-XM4 Hardware AI DSP backend for GRMod v1.21 subject recognition.
+ * Implements the exact subject_net.h ABI (subj_check / subj_run) so GRMod's
+ * proven LiveView NV12 2x2 sampler, AF getter injection, Follow/Continuous
+ * point-move, and JPEG/DNG MakerNote diagnostics work unchanged.
+ *
+ * Target: Ricoh GR IV v1.21 (Socionext Milbeaut M10V, ARMv7-A + CEVA-XM4 DSP).
+ * Strict PIC (-fropi -frwpi), freestanding, soft-float, zero VFP, zero division.
+ */
+#include "subject_net.h"
+
+/* ---- GR IV v1.21 verified RTOS addresses --------------------------------- */
+#define V121_CREATE_DSP_SVC   0x5398eec4u
+#define V121_GET_DSP_SVC      0x5398ef44u
+#define V121_START_DSP        0x5398f894u
+#define V121_SEND_MSG         0x5398fa40u
+#define V121_WAIT_MSG         0x5398fd5cu
+#define V121_STOP_DSP         0x539902d0u
+#define V121_LOAD_DSP         0x539903f4u
+#define V121_OS_EF_WAIT       0x53903d38u
+#define V121_OS_EF_CLEAR      0x53903c80u
+#define V121_GET_CACHE_MGR    0x53918d48u
+#define V121_INVAL_DCACHE     0x53918d54u
+#define V121_FLUSH_DCACHE     0x53918dc4u
+
+#define V121_ORIENT_GUARD     0x5537b2a0u
+#define V121_ORIENT_SVC_PTR   0x5537b2a8u
+#define V121_ORIENT_LIVE_OFF  0x7dau
+
+/* ---- Zero-collision DSP shared DRAM layout (proven on GR IV hardware) ---- */
+#define DSP_BOOT_ADDR         0x52100000u
+#define MEAN_WEIGHTS_VA       0x52960000u
+#define HEAD_WEIGHTS_VA       0x52a057c0u
+#define TENSOR_IN_VA          0x52b00000u
+#define HEATMAP_OUT_VA        0x52b09a00u
+#define HEATMAP_LEN           0x5400u
+#define WORK_BUF_FLUSH_LEN    0xee00u
+#define TENSOR_MSG_VA         0x52c00000u
+#define RESP_BUF_VA           0x52c00040u
+#define DSP_STATUS_VA         0x52c00100u
+#define DSP_DESC_VA           0x52c00200u
+
+#define DSP_STATUS_MAGIC      0x44535032u /* "DSP2" */
+#define DSP_POLL_MAX_CYCLES   90000000u   /* ~200 ms @ 450 MHz */
+#define DSP_POLL_MAX_ITERS    400000u     /* fallback cap if PMCCNTR is 0 */
+
+/* ---- K-3 III Letterbox & Softmax constants ------------------------------- */
+#define IN_W                  96u
+#define IN_H                  64u
+#define LB_ROW_MIN            9u
+#define LB_ROW_MAX            46u
+#define LB_ACTIVE_H           38u
+#define CH1_OTHER_MAX         170u
+#define CH1_PEAK_OTHER_MAX    135u
+#define CH1_MIN_LOCAL         3u
+#define CH2_OTHER_MAX         75u
+#define CH2_MIN_LOCAL         8u
+#define LOCAL_RADIUS_CH1      6
+#define LOCAL_RADIUS_CH2      8
+
+struct dsp_runtime_status {
+  uint32_t magic;
+  uint32_t loaded;
+  uint32_t last_orient;
+  uint32_t runs;
+  uint32_t last_err;       /* 0=ok, 1=no_svc, 2=load, 3=start, 4=send, 5=timeout, 6=wait, 7=no_subj */
+  uint32_t last_tier;      /* 0=none, 1=ch1_head, 2=ch2_body */
+  uint32_t last_other;
+  uint32_t last_local_cnt;
+  uint32_t last_cycles;
+};
+
+static const uint8_t K3_DESC[728] = {
+  0x70u, 0xc3u, 0x02u, 0x53u, 0x74u, 0xc3u, 0x02u, 0x53u, 0xffu, 0xffu, 0xffu, 0xffu, 0x01u, 0x00u, 0x00u, 0x00u,
+  0x01u, 0x00u, 0x00u, 0x00u, 0x40u, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u, 0xc0u, 0xffu, 0xffu, 0xffu,
+  0xc0u, 0xffu, 0xffu, 0xffu, 0x40u, 0x00u, 0x00u, 0x00u, 0x40u, 0x00u, 0x00u, 0x00u, 0xffu, 0xffu, 0xffu, 0xffu,
+  0x40u, 0x00u, 0x00u, 0x00u, 0x01u, 0x00u, 0x00u, 0x00u, 0x9au, 0x99u, 0x99u, 0x99u, 0x99u, 0x99u, 0xe9u, 0x3fu,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0xcdu, 0xccu, 0xccu, 0xccu, 0xccu, 0xccu, 0xecu, 0x3fu, 0x33u, 0x33u, 0x33u, 0x33u, 0x33u, 0x33u, 0xd3u, 0xbfu,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x66u, 0x66u, 0x66u, 0x66u, 0x66u, 0x66u, 0xe6u, 0x3fu,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x04u, 0x56u, 0x0eu, 0x2du, 0xb2u, 0x9du, 0xefu, 0x3fu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x02u, 0x2bu, 0x87u, 0x16u, 0xd9u, 0xceu, 0xefu, 0x3fu,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x66u, 0x66u, 0x66u, 0x66u, 0x66u, 0x66u, 0xeeu, 0x3fu, 0xe8u, 0xc1u, 0xcdu, 0x53u, 0x10u, 0x25u, 0x93u, 0x53u,
+  0xb0u, 0x3bu, 0x87u, 0x53u, 0xf7u, 0x0du, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x37u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xc0u, 0x0du, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xf0u, 0x3fu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xf0u, 0x3fu,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xf0u, 0x3fu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xf0u, 0x3fu,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xf0u, 0x3fu, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u,
+  0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xf0u, 0x3fu,
+  0x31u, 0x39u, 0x44u, 0x65u, 0x65u, 0x70u, 0x4cu, 0x65u, 0x61u, 0x72u, 0x6eu, 0x69u, 0x6eu, 0x67u, 0x53u, 0x65u,
+  0x72u, 0x76u, 0x69u, 0x63u, 0x65u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0x00u, 0xc8u, 0x23u, 0x93u, 0x53u,
+  0x70u, 0xd2u, 0x02u, 0x53u, 0x98u, 0xd2u, 0x02u, 0x53u, 0x90u, 0xc3u, 0x02u, 0x53u, 0x44u, 0xc4u, 0x02u, 0x53u,
+  0xd8u, 0xc3u, 0x02u, 0x53u, 0x00u, 0x00u, 0x00u, 0x00u,
+};
+
+static const uint8_t EXP_LUT[16] = {
+  255u, 199u, 155u, 121u, 94u, 73u, 57u, 44u,
+  35u,  27u,  21u,  16u,  13u, 10u,  8u,  6u
+};
+
+static inline uint32_t rd32(uintptr_t a) { return *(const volatile uint32_t *)a; }
+static inline uint16_t rd16(uintptr_t a) { return *(const volatile uint16_t *)a; }
+static inline uint8_t  rd8(uintptr_t a)  { return *(const volatile uint8_t *)a; }
+static inline void wr32(uintptr_t a, uint32_t v) { *(volatile uint32_t *)a = v; }
+static inline void dmb(void) { __asm__ volatile("dmb sy" ::: "memory"); }
+static inline uint32_t cyc(void) {
+  uint32_t c;
+  __asm__ volatile("mrc p15, 0, %0, c9, c13, 0" : "=r"(c));
+  return c;
+}
+
+static inline int ddr_ok(uintptr_t p) {
+  return (p - 0x40000000u) < 0xa0000000u;
+}
+
+static uint32_t dsp_udiv(uint32_t n, uint32_t d) {
+  uint32_t q = 0, r = 0, i;
+  if (!d) return 0;
+  for (i = 32u; i > 0u; i--) {
+    r = (r << 1) | ((n >> (i - 1u)) & 1u);
+    if (r >= d) {
+      r -= d;
+      q |= (1u << (i - 1u));
+    }
+  }
+  return q;
+}
+
+static void dsp_zero_u32(uintptr_t dst, uint32_t bytes) {
+  volatile uint32_t *p = (volatile uint32_t *)dst;
+  uint32_t n = bytes >> 2;
+  while (n--) *p++ = 0;
+}
+
+static void dsp_copy_bytes(uintptr_t dst, const uint8_t *src, uint32_t n) {
+  volatile uint8_t *d = (volatile uint8_t *)dst;
+  uint32_t i;
+  for (i = 0; i < n; i++) d[i] = src[i];
+}
+
+static uint32_t read_live_orient(volatile struct dsp_runtime_status *st) {
+  uint32_t o = st->last_orient;
+  if (o > 3u) o = 0u;
+  if (!(rd32(V121_ORIENT_GUARD) & 1u)) return o;
+  uintptr_t svc = rd32(V121_ORIENT_SVC_PTR);
+  if (!ddr_ok(svc)) return o;
+  uintptr_t obj = rd32(svc + 0x518u);
+  if (!ddr_ok(obj)) return o;
+  uintptr_t buf = rd32(obj);
+  if (!ddr_ok(buf)) return o;
+  uint32_t raw = rd8(buf + V121_ORIENT_LIVE_OFF);
+  if (raw <= 3u) {
+    o = raw;
+    st->last_orient = o;
+  }
+  return o;
+}
+
+/* Map 96x64 RGB888 (already 2x2 NV12 box-averaged by GRMod) into K-3 III
+ * 56x38 letterbox (rows 9..46, rows 0..8 and 47..55 = 0) with 2x2 area average
+ * and upright gravity rotation into planar RGB @ TENSOR_IN_VA (stride 64). */
+static uint32_t prepare_tensor_and_luma_var(const uint8_t *rgb, uint32_t orient) {
+  uint32_t ar, sc, sum_y = 0, sum_y2 = 0, n_px = 0;
+  volatile uint8_t *plane_r = (volatile uint8_t *)(TENSOR_IN_VA + 0x0000u);
+  volatile uint8_t *plane_g = (volatile uint8_t *)(TENSOR_IN_VA + 0x0e00u);
+  volatile uint8_t *plane_b = (volatile uint8_t *)(TENSOR_IN_VA + 0x1c00u);
+
+  dsp_zero_u32(TENSOR_IN_VA, WORK_BUF_FLUSH_LEN);
+
+  for (ar = 0; ar < LB_ACTIVE_H; ar++) {
+    uint32_t sr = LB_ROW_MIN + ar;
+    uint32_t y0 = ((2u * ar) * IN_H * 108u) >> 13;
+    uint32_t y1 = ((2u * ar + 1u) * IN_H * 108u) >> 13;
+    if (y0 >= IN_H) y0 = IN_H - 1u;
+    if (y1 >= IN_H) y1 = IN_H - 1u;
+
+    for (sc = 0; sc < 56u; sc++) {
+      uint32_t x0 = ((2u * sc) * IN_W * 73u) >> 13;
+      uint32_t x1 = ((2u * sc + 1u) * IN_W * 73u) >> 13;
+      uint32_t r = 2u, g = 2u, b = 2u, tr, tc, off, yy;
+      const uint8_t *p00, *p01, *p10, *p11;
+      if (x0 >= IN_W) x0 = IN_W - 1u;
+      if (x1 >= IN_W) x1 = IN_W - 1u;
+
+      p00 = rgb + (y0 * IN_W + x0) * 3u;
+      p01 = rgb + (y0 * IN_W + x1) * 3u;
+      p10 = rgb + (y1 * IN_W + x0) * 3u;
+      p11 = rgb + (y1 * IN_W + x1) * 3u;
+      r += (uint32_t)p00[0] + p01[0] + p10[0] + p11[0];
+      g += (uint32_t)p00[1] + p01[1] + p10[1] + p11[1];
+      b += (uint32_t)p00[2] + p01[2] + p10[2] + p11[2];
+      r >>= 2; g >>= 2; b >>= 2;
+
+      yy = (77u * r + 150u * g + 29u * b) >> 8;
+      sum_y += yy;
+      sum_y2 += yy * yy;
+      n_px++;
+
+      if (orient == 0u)      { tr = sr;       tc = sc; }
+      else if (orient == 1u) { tr = 55u - sc; tc = sr; }
+      else if (orient == 2u) { tr = 55u - sr; tc = 55u - sc; }
+      else                   { tr = sc;       tc = 55u - sr; }
+
+      off = (tr << 6) + tc;
+      plane_r[off] = (uint8_t)r;
+      plane_g[off] = (uint8_t)g;
+      plane_b[off] = (uint8_t)b;
+    }
+  }
+
+  if (!n_px) return 0u;
+  uint32_t mean = dsp_udiv(sum_y, n_px);
+  uint32_t mean2 = dsp_udiv(sum_y2, n_px);
+  return mean2 > mean * mean ? (mean2 - mean * mean) : 0u;
+}
+
+static uint32_t softmax_other(int32_t target, int32_t a, int32_t b) {
+  int32_t da = target - a;
+  int32_t db = target - b;
+  if (da < 0 || db < 0) return 512u;
+  uint32_t ea = (da >= 16) ? 0u : EXP_LUT[da];
+  uint32_t eb = (db >= 16) ? 0u : EXP_LUT[db];
+  return ea + eb;
+}
+
+static int run_dsp_inference(volatile struct dsp_runtime_status *st) {
+  typedef uintptr_t (*fn_get_svc_t)(void);
+  typedef uintptr_t (*fn_create_svc_t)(uintptr_t, uint32_t);
+  typedef uint32_t  (*fn_load_dsp_t)(uintptr_t, uint32_t, uint32_t, uint32_t);
+  typedef uint32_t  (*fn_start_dsp_t)(uintptr_t, uint32_t, uint32_t);
+  typedef uint32_t  (*fn_stop_dsp_t)(uintptr_t, uint32_t);
+  typedef uint32_t  (*fn_send_msg_t)(uintptr_t, uint16_t *, uint32_t, uint32_t, uintptr_t);
+  typedef uint32_t  (*fn_wait_msg_t)(uintptr_t, uint32_t, uint32_t, uintptr_t);
+  typedef uint32_t  (*fn_ef_wait_t)(uintptr_t, uint32_t, uint32_t *, uint32_t);
+  typedef uint32_t  (*fn_ef_clear_t)(uintptr_t, uint32_t);
+  typedef uintptr_t (*fn_get_cm_t)(void);
+  typedef void      (*fn_cache_t)(uintptr_t, uintptr_t, uint32_t);
+
+  uintptr_t cm = ((fn_get_cm_t)V121_GET_CACHE_MGR)();
+  uintptr_t factory = ((fn_get_svc_t)V121_GET_DSP_SVC)();
+  if (!ddr_ok(factory)) { st->last_err = 1u; return -1; }
+
+  uintptr_t svc = rd32(factory + 4u);
+  if (!ddr_ok(svc)) {
+    svc = ((fn_create_svc_t)V121_CREATE_DSP_SVC)(factory, 0u);
+    if (!ddr_ok(svc)) svc = rd32(factory + 4u);
+    if (!ddr_ok(svc)) { st->last_err = 1u; return -1; }
+  }
+
+  /* Lazy one-shot LoadDsp('C', 0, 0) + copy 728B K3_DESC into DSP shared DRAM */
+  if (!st->loaded || !(rd32(svc + 4u) & 2u)) {
+    dsp_copy_bytes(DSP_DESC_VA, K3_DESC, sizeof(K3_DESC));
+    ((fn_cache_t)V121_FLUSH_DCACHE)(cm, DSP_DESC_VA, (sizeof(K3_DESC) + 63u) & ~63u);
+    if (!(rd32(svc + 4u) & 2u)) {
+      uint32_t lret = ((fn_load_dsp_t)V121_LOAD_DSP)(svc, (uint32_t)'C', 0u, 0u);
+      if (lret != 1u && !(rd32(svc + 4u) & 2u)) {
+        st->last_err = 2u;
+        return -1;
+      }
+    }
+    st->loaded = 1u;
+  }
+
+  /* Flush input tensor + zeroed heatmap before DSP DMA */
+  ((fn_cache_t)V121_FLUSH_DCACHE)(cm, TENSOR_IN_VA, WORK_BUF_FLUSH_LEN);
+  dmb();
+
+  /* Per-inference K-3 III lifecycle: Start -> Send(4) -> 0x1f/Poll -> Wait -> Stop(100) */
+  ((fn_start_dsp_t)V121_START_DSP)(svc, DSP_BOOT_ADDR, 0u);
+  if (!(rd32(svc + 4u) & 4u)) {
+    st->last_err = 3u;
+    return -1;
+  }
+
+  wr32(TENSOR_MSG_VA + 0x00u, DSP_DESC_VA);
+  wr32(TENSOR_MSG_VA + 0x04u, 0u);
+  wr32(TENSOR_MSG_VA + 0x08u, TENSOR_IN_VA);
+  wr32(TENSOR_MSG_VA + 0x0cu, HEAD_WEIGHTS_VA);
+  wr32(TENSOR_MSG_VA + 0x10u, MEAN_WEIGHTS_VA);
+  wr32(TENSOR_MSG_VA + 0x14u, 0x00080808u);
+  wr32(TENSOR_MSG_VA + 0x18u, 0x0c0c0c0au);
+  wr32(TENSOR_MSG_VA + 0x1cu, 0x0c0c0c0cu);
+  wr32(TENSOR_MSG_VA + 0x20u, 0u);
+  wr32(TENSOR_MSG_VA + 0x24u, 0u);
+  ((fn_cache_t)V121_FLUSH_DCACHE)(cm, TENSOR_MSG_VA, 0x40u);
+
+  uint16_t seq = 0u;
+  uint32_t sret = ((fn_send_msg_t)V121_SEND_MSG)(svc, &seq, 4u, 100u, TENSOR_MSG_VA);
+  if (sret != 0u || seq > 5u) {
+    ((fn_stop_dsp_t)V121_STOP_DSP)(svc, 100u);
+    st->last_err = 4u;
+    return -1;
+  }
+
+  /* Bounded poll: service 0x1f cache flush requests and watch [svc+0x54] reply slots */
+  uint32_t t0 = cyc(), iters = 0u;
+  int ready = 0;
+  while (iters < DSP_POLL_MAX_ITERS) {
+    uint32_t flg = 0u;
+    if (((fn_ef_wait_t)V121_OS_EF_WAIT)(svc + 0x0cu, 0x10000u, &flg, 0u) != 0u) {
+      uintptr_t fbuf = rd32(svc + 0x58u);
+      if (ddr_ok(fbuf)) {
+        uint32_t faddr = rd32(fbuf + 4u);
+        uint32_t flen  = rd32(fbuf + 8u);
+        if (flen != 0u && ddr_ok(faddr)) {
+          ((fn_cache_t)V121_FLUSH_DCACHE)(cm, faddr, flen);
+          wr32(fbuf + 4u, 0u);
+          wr32(fbuf + 8u, 0u);
+        }
+      }
+      ((fn_ef_clear_t)V121_OS_EF_CLEAR)(svc + 0x0cu, 0x10000u);
+    }
+
+    uintptr_t slots = rd32(svc + 0x54u);
+    if (ddr_ok(slots)) {
+      uint32_t off;
+      for (off = 0u; off < 6u * 0x2cu; off += 0x2cu) {
+        if (rd8(slots + off) != 0u && rd16(slots + off + 2u) == seq) {
+          ready = 1;
+          break;
+        }
+      }
+      if (ready) break;
+    }
+
+    iters++;
+    uint32_t dt = cyc() - t0;
+    if (dt > DSP_POLL_MAX_CYCLES) break;
+  }
+
+  if (!ready) {
+    ((fn_stop_dsp_t)V121_STOP_DSP)(svc, 100u);
+    st->last_err = 5u;
+    return -1;
+  }
+
+  uint32_t wret = ((fn_wait_msg_t)V121_WAIT_MSG)(svc, seq, 0u, RESP_BUF_VA);
+  ((fn_stop_dsp_t)V121_STOP_DSP)(svc, 100u);
+  if (wret != 0u) {
+    st->last_err = 6u;
+    return -1;
+  }
+
+  ((fn_cache_t)V121_INVAL_DCACHE)(cm, HEATMAP_OUT_VA, HEATMAP_LEN);
+  dmb();
+  st->last_cycles = cyc() - t0;
+  return 0;
+}
+
+static int scan_heatmap_k3(uint32_t orient, uint32_t luma_var,
+                           volatile struct dsp_runtime_status *st,
+                           struct subj_result *out) {
+  const volatile int16_t *hm0 = (const volatile int16_t *)(HEATMAP_OUT_VA + 0x0000u);
+  const volatile int16_t *hm1 = (const volatile int16_t *)(HEATMAP_OUT_VA + 0x1c00u);
+  const volatile int16_t *hm2 = (const volatile int16_t *)(HEATMAP_OUT_VA + 0x3800u);
+
+  uint32_t best1_other = 512u, best2_other = 512u;
+  int32_t  best1_sr = 28, best1_sc = 28, best2_sr = 28, best2_sc = 28;
+  uint32_t ar, sc;
+
+  /* Pass 1: find best Ch1 (head/face) and Ch2 (body) peaks inside active 56x38 letterbox */
+  for (ar = 0u; ar < LB_ACTIVE_H; ar++) {
+    uint32_t sr = LB_ROW_MIN + ar;
+    for (sc = 0u; sc < 56u; sc++) {
+      uint32_t tr, tc, idx;
+      if (orient == 0u)      { tr = sr;       tc = sc; }
+      else if (orient == 1u) { tr = 55u - sc; tc = sr; }
+      else if (orient == 2u) { tr = 55u - sr; tc = 55u - sc; }
+      else                   { tr = sc;       tc = 55u - sr; }
+      idx = (tr << 6) + tc;
+
+      int32_t v0 = hm0[idx], v1 = hm1[idx], v2 = hm2[idx];
+      uint32_t o1 = softmax_other(v1, v0, v2);
+      if (o1 <= CH1_PEAK_OTHER_MAX && o1 < best1_other) {
+        best1_other = o1; best1_sr = (int32_t)sr; best1_sc = (int32_t)sc;
+      }
+      uint32_t o2 = softmax_other(v2, v0, v1);
+      if (o2 <= CH2_OTHER_MAX && o2 < best2_other) {
+        best2_other = o2; best2_sr = (int32_t)sr; best2_sc = (int32_t)sc;
+      }
+    }
+  }
+
+  /* Pass 2: 2-iteration probability-weighted local centroid (Ch1 strict priority over Ch2) */
+  uint32_t tier;
+  for (tier = 1u; tier <= 2u; tier++) {
+    if (tier == 1u && best1_other > CH1_PEAK_OTHER_MAX) continue;
+    if (tier == 2u && best2_other > CH2_OTHER_MAX) continue;
+
+    int32_t cr = (tier == 1u) ? best1_sr : best2_sr;
+    int32_t cc = (tier == 1u) ? best1_sc : best2_sc;
+    int32_t rad = (tier == 1u) ? LOCAL_RADIUS_CH1 : LOCAL_RADIUS_CH2;
+    uint32_t omax = (tier == 1u) ? CH1_OTHER_MAX : CH2_OTHER_MAX;
+    uint32_t min_cnt = (tier == 1u) ? CH1_MIN_LOCAL : CH2_MIN_LOCAL;
+    uint32_t iter, cnt = 0u, sum_w = 0u, sum_r = 0u, sum_c = 0u;
+    int32_t min_r = 55, max_r = 0, min_c = 55, max_c = 0;
+
+    for (iter = 0u; iter < 2u; iter++) {
+      int32_t r0 = cr - rad, r1 = cr + rad;
+      int32_t c0 = cc - rad, c1 = cc + rad;
+      int32_t r, c;
+      if (r0 < (int32_t)LB_ROW_MIN) r0 = (int32_t)LB_ROW_MIN;
+      if (r1 > (int32_t)LB_ROW_MAX) r1 = (int32_t)LB_ROW_MAX;
+      if (c0 < 0) c0 = 0;
+      if (c1 > 55) c1 = 55;
+
+      cnt = 0u; sum_w = 0u; sum_r = 0u; sum_c = 0u;
+      min_r = 55; max_r = 0; min_c = 55; max_c = 0;
+
+      for (r = r0; r <= r1; r++) {
+        for (c = c0; c <= c1; c++) {
+          uint32_t tr, tc, idx, oth;
+          if (orient == 0u)      { tr = (uint32_t)r;       tc = (uint32_t)c; }
+          else if (orient == 1u) { tr = 55u - (uint32_t)c; tc = (uint32_t)r; }
+          else if (orient == 2u) { tr = 55u - (uint32_t)r; tc = 55u - (uint32_t)c; }
+          else                   { tr = (uint32_t)c;       tc = 55u - (uint32_t)r; }
+          idx = (tr << 6) + tc;
+
+          int32_t v0 = hm0[idx], v1 = hm1[idx], v2 = hm2[idx];
+          oth = (tier == 1u) ? softmax_other(v1, v0, v2) : softmax_other(v2, v0, v1);
+          if (oth <= omax) {
+            uint32_t w = 256u - oth;
+            cnt++;
+            sum_w += w;
+            sum_r += w * (uint32_t)r;
+            sum_c += w * (uint32_t)c;
+            if (r < min_r) min_r = r;
+            if (r > max_r) max_r = r;
+            if (c < min_c) min_c = c;
+            if (c > max_c) max_c = c;
+          }
+        }
+      }
+      if (cnt < min_cnt || !sum_w) break;
+      cr = (int32_t)dsp_udiv(sum_r + (sum_w >> 1), sum_w);
+      cc = (int32_t)dsp_udiv(sum_c + (sum_w >> 1), sum_w);
+    }
+
+    if (cnt >= min_cnt && sum_w > 0u) {
+      /* Convert active sensor coords (sr in 9..46, sc in 0..55) -> Q16 [0..65536] without 32-bit overflow */
+      uint32_t cx_q8  = dsp_udiv((sum_c << 8) + (sum_w >> 1), sum_w);
+      uint32_t cx_q16 = dsp_udiv((cx_q8 << 8) + 28u, 56u);
+      uint32_t sr_num = (sum_r > sum_w * LB_ROW_MIN) ? (sum_r - sum_w * LB_ROW_MIN) : 0u;
+      uint32_t cy_q8  = dsp_udiv((sr_num << 8) + (sum_w >> 1), sum_w);
+      uint32_t cy_q16 = dsp_udiv((cy_q8 << 8) + (LB_ACTIVE_H >> 1), LB_ACTIVE_H);
+      if (cx_q16 > 65535u) cx_q16 = 65535u;
+      if (cy_q16 > 65535u) cy_q16 = 65535u;
+
+      /* Tight half-size clamped to 1.0..1.75 cells of 12x8 grid */
+      uint32_t span_c = (uint32_t)(max_c - min_c + 1);
+      uint32_t span_r = (uint32_t)(max_r - min_r + 1);
+      uint32_t hw = dsp_udiv(span_c * 32768u, 56u);
+      uint32_t hh = dsp_udiv(span_r * 32768u, LB_ACTIVE_H);
+      if (hw < 3400u) hw = 3400u;
+      if (hw > 6500u) hw = 6500u;
+      if (hh < 4500u) hh = 4500u;
+      if (hh > 8500u) hh = 8500u;
+
+      uint32_t x0 = (cx_q16 > hw) ? (cx_q16 - hw) : 0u;
+      uint32_t y0 = (cy_q16 > hh) ? (cy_q16 - hh) : 0u;
+      uint32_t x1 = (cx_q16 + hw < 65536u) ? (cx_q16 + hw) : 65536u;
+      uint32_t y1 = (cy_q16 + hh < 65536u) ? (cy_q16 + hh) : 65536u;
+
+      uint32_t col = (cx_q16 * 12u) >> 16;
+      uint32_t row = (cy_q16 * 8u) >> 16;
+      if (col >= 12u) col = 11u;
+      if (row >= 8u)  row = 7u;
+
+      uint32_t pk_other = (tier == 1u) ? best1_other : best2_other;
+      st->last_err = 0u;
+      st->last_tier = tier;
+      st->last_other = pk_other;
+      st->last_local_cnt = cnt;
+
+      out->grid_w = 12u;
+      out->grid_h = 8u;
+      out->best_index = row * 12u + col;
+      out->x0_q16 = x0;
+      out->y0_q16 = y0;
+      out->x1_q16 = x1;
+      out->y1_q16 = y1;
+      out->best_score = (int32_t)((256u - pk_other) << 5);
+      out->center_score = (int32_t)((tier * 100u + (cnt > 99u ? 99u : cnt)) << 5);
+      out->second_score = out->center_score;
+      out->luma_variance = luma_var;
+      return SUBJ_OK;
+    }
+  }
+
+  st->last_err = 7u;
+  st->last_tier = 0u;
+  st->last_other = best1_other < best2_other ? best1_other : best2_other;
+  st->last_local_cnt = 0u;
+  return SUBJ_BLANK;
+}
+
+int subj_check(const uint8_t *model, uint32_t model_bytes, struct subj_header *copy) {
+  (void)model;
+  (void)model_bytes;
+  if (copy) {
+    copy->magic = SUBJ_MAGIC;
+    copy->version = SUBJ_VERSION;
+    copy->bytes = model_bytes;
+    copy->checksum = 0u;
+    copy->in_w = IN_W;
+    copy->in_h = IN_H;
+    copy->grid_w = 12u;
+    copy->grid_h = 8u;
+    copy->layers = 1u;
+    copy->work_bytes = 64u;
+    copy->step_x_q16 = 5461u;
+    copy->step_y_q16 = 8192u;
+  }
+  return SUBJ_OK;
+}
+
+int subj_run(const uint8_t *rgb, const uint8_t *model, uint32_t model_bytes,
+             void *work, uint32_t work_bytes, struct subj_result *out) {
+  (void)model;
+  (void)model_bytes;
+  (void)work;
+  (void)work_bytes;
+  if (!rgb || !out) return SUBJ_BAD_ARGUMENT;
+
+  volatile struct dsp_runtime_status *st = (volatile struct dsp_runtime_status *)DSP_STATUS_VA;
+  if (st->magic != DSP_STATUS_MAGIC) {
+    dsp_zero_u32(DSP_STATUS_VA, sizeof(struct dsp_runtime_status));
+    st->magic = DSP_STATUS_MAGIC;
+  }
+  st->runs++;
+
+  uint32_t orient = read_live_orient(st);
+  uint32_t luma_var = prepare_tensor_and_luma_var(rgb, orient);
+  if (luma_var < 4u) {
+    st->last_err = 7u;
+    return SUBJ_BLANK;
+  }
+
+  if (run_dsp_inference(st) != 0) {
+    return SUBJ_BLANK;
+  }
+
+  return scan_heatmap_k3(orient, luma_var, st, out);
+}

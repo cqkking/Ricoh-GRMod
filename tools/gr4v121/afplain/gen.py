@@ -8,7 +8,7 @@ ARMv7-A (Cortex-A7), ARM mode, soft float, -O2, freestanding, -fropi -frwpi, no 
 independent), no .data / .bss / .rodata / .got section, no undefined symbol, no VFP instruction in the code, the sources
 unchanged during the build. --keep DIR keeps the objects, the ELF of each link and build.json (symbols, stack usage).
 Needs pyelftools and capstone. The model is written by gen_model.py."""
-import argparse, base64, hashlib, json, os, subprocess, sys, tempfile
+import argparse, base64, hashlib, json, os, shutil, subprocess, sys, tempfile
 from pathlib import Path
 from elftools.elf.elffile import ELFFile
 from capstone import Cs, CS_ARCH_ARM, CS_MODE_ARM
@@ -17,19 +17,23 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 SRC = HERE / 'runtime'
 OUT = ROOT / 'core' / 'src' / 'fw' / 'gr4v121' / 'aspect' / 'subjectaf-code.ts'
-NAMES = ['runtime', 's1_model', 'subject_net', 'compiler_support', 'diag_attach']
+BACKEND_NAMES = {
+    'dsp': ['runtime', 's1_model', 'dsp_subject_net', 'compiler_support', 'diag_attach'],
+    'arm': ['runtime', 's1_model', 'subject_net', 'compiler_support', 'diag_attach'],
+}
 FLAGS = ['-target', 'arm-freestanding-eabi', '-mcpu=cortex_a7', '-marm', '-mfloat-abi=soft', '-O2', '-ffreestanding', '-fno-builtin',
          '-fno-unwind-tables', '-fno-asynchronous-unwind-tables', '-nostdlib', '-fropi', '-frwpi', '-fno-jump-tables', '-fno-stack-protector',
          '-fstack-usage', '-Wall', '-Wextra', '-Werror']
 ORIGINS = (0x10000, 0x54450000)
-Z = [sys.executable, '-m', 'ziglang']
+_ZIG_BIN = shutil.which('zig') or (str(Path.home() / '.local' / 'bin' / 'zig') if (Path.home() / '.local' / 'bin' / 'zig').exists() else None)
+Z = [_ZIG_BIN] if _ZIG_BIN else [sys.executable, '-m', 'ziglang']
 
 
 def sources():
     return {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted([*SRC.glob('*.c'), *SRC.glob('*.h')])}
 
 
-def build(work: Path):
+def build(work: Path, backend: str = 'dsp'):
     env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=str(work / 'zig-cache'), ZIG_LOCAL_CACHE_DIR=str(work / 'zig-local'))
 
     def run(args):
@@ -40,7 +44,7 @@ def build(work: Path):
 
     before = sources()
     objects = []
-    for name in NAMES:
+    for name in BACKEND_NAMES[backend]:
         obj = work / f'{name}.o'
         run(Z + ['cc'] + FLAGS + ['-c', SRC / f'{name}.c', '-o', obj])
         objects.append(obj)
@@ -102,14 +106,15 @@ def build(work: Path):
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument('--keep', type=Path)
+    ap.add_argument('--backend', choices=('dsp', 'arm'), default='dsp')
     a = ap.parse_args()
     if a.keep:
         a.keep.mkdir(parents=True, exist_ok=True)
-        code, info = build(a.keep.resolve())
+        code, info = build(a.keep.resolve(), backend=a.backend)
         (a.keep / 'build.json').write_text(json.dumps(info, indent=1) + '\n')
     else:
         with tempfile.TemporaryDirectory() as t:
-            code, info = build(Path(t))
+            code, info = build(Path(t), backend=a.backend)
     src = hashlib.sha256(''.join(f'{k}:{v}\n' for k, v in info['sources'].items()).encode()).hexdigest()
     OUT.write_text(
         '// SPDX-License-Identifier: GPL-2.0-only\n'

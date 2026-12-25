@@ -35,7 +35,7 @@
 import { FirmwareError } from '../../types';
 import { branchTarget } from './arm';
 import { Patch, expectWord, u32le } from './build';
-import { adr } from '../target';
+import { adr, release } from '../target';
 import { SUBJECTAF_CODE, SUBJECTAF_CODE_LENGTH, SUBJECTAF_ENTRY } from './subjectaf-code';
 import { SUBJECTAF_MODEL, SUBJECTAF_MODEL_LENGTH, SUBJECTAF_MODEL_SHA256 } from './subjectaf-model-code';
 
@@ -99,6 +99,15 @@ function places() {
   };
 }
 
+/** GR IV 1.21 DspService::LoadDsp ROM bugfixes: allow SD drive C: (15) and read DF_ID_S.BIN / DF_IP.BIN from stack path buffer. */
+const DSP_LOAD_FIX_121: readonly [addr: number, before: number, after: number, note: string][] = [
+  [0x539904a4, 0xe3530005, 0xe353000f, 'subject recognition (DSP): LoadDsp allow drive C: (SD card)'],
+  [0x53990530, 0xe301179c, 0xe24b1040, 'subject recognition (DSP): LoadDsp DF_ID_S.BIN path uses stack buffer'],
+  [0x53990534, 0xe3451434, 0xe1a00000, 'subject recognition (DSP): LoadDsp DF_ID_S.BIN path nop'],
+  [0x53990574, 0xe301178c, 0xe24b1040, 'subject recognition (DSP): LoadDsp DF_IP.BIN path uses stack buffer'],
+  [0x53990580, 0xe3451434, 0xe1a00000, 'subject recognition (DSP): LoadDsp DF_IP.BIN path nop'],
+];
+
 const B = (at: number, to: number, link = false): number => (((link ? 0xeb000000 : 0xea000000) | (((to - (at + 8)) >> 2) & 0xffffff)) >>> 0);
 const movHalf = (reg: number, value: number, top: boolean): number => ((top ? 0xe3400000 : 0xe3000000) | ((value & 0xf000) << 4) | (reg << 12) | (value & 0xfff)) >>> 0;
 
@@ -117,7 +126,8 @@ export function subjectAfModel(): Uint8Array {
 /** Every word changed in the official image (for tests): the heap start, the zero fill end, the face rule, the hooks. */
 export function subjectAfSites(): number[] {
   const a = places();
-  return [a.heapStart, a.zeroFillEnd, a.faceRule, a.faceRule + 4, a.faceRule + 8, ...hooks().map((h) => h.site)];
+  const dspFix = release === '1.21' ? DSP_LOAD_FIX_121.map(([addr]) => addr) : [];
+  return [a.heapStart, a.zeroFillEnd, a.faceRule, a.faceRule + 4, a.faceRule + 8, ...dspFix, ...hooks().map((h) => h.site)];
 }
 
 /** The hooks: name, op, site, kind and adapter length (for the tools that read a build, tools/gr4v120/afplain/build.ts). */
@@ -147,6 +157,7 @@ export function installSubjectAf(p: Patch): SubjectAfLayout {
   if (fill !== adr(0x55839014) && fill !== adr(0x55839040) && fill !== adr(0x55839080)) fail('unexpected end of the start-up zero fill');
   const faceWords = [[0xe3500001, 0xe3100001], [0x03a02000, 0x13a02000], [0x13a02002, 0x03a02002]] as const;
   faceWords.forEach(([before], i) => expectWord(p, a.faceRule + 4 * i, before));
+  if (release === '1.21') DSP_LOAD_FIX_121.forEach(([addr, before]) => expectWord(p, addr, before));
 
   const module = subjectAfModule(), model = subjectAfModel();
   const moduleAt = p.append(module, 16), modelAt = p.append(model, 16);
@@ -176,6 +187,7 @@ export function installSubjectAf(p: Patch): SubjectAfLayout {
   p.setWord(a.heapStart, 0xe3093280, 'subject recognition: the heap starts 512 bytes later (0x55839280), the module\'s counters before it');
   p.setWord(a.zeroFillEnd, adr(0x55839280), 'subject recognition: the start-up zero fill also clears the module\'s 512 bytes before the heap');
   faceWords.forEach(([, after], i) => p.setWord(a.faceRule + 4 * i, after, 'subject recognition: the face setting stays On in Follow as well (Common AF kind 1 or 3)'));
+  if (release === '1.21') DSP_LOAD_FIX_121.forEach(([addr, , after, note]) => p.setWord(addr, after, note));
   for (const h of installed) {
     p.setWord(h.site, h.kind === 'vtable' ? h.stub : B(h.site, h.stub, h.kind === 'call'), `subject recognition: ${h.name} adapter (op ${h.op})`);
   }
