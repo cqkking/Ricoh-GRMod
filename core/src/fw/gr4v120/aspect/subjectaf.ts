@@ -86,6 +86,7 @@ function hooks(): HookSpec[] {
     { name: 'getter', op: 8, site: adr(0x5360ebd0), kind: 'entry', target: adr(0x5360ebd4), replay: 0xe590c02c, words: getter, fixups: [15, 16, 17, 18, 32] },
     simple('afEnd', 12, adr(0x53626410), 'entry', adr(0x53626414), FRAME_ARGS, 0xe3a06000),
     { name: 'sound', op: 26, site: adr(0x533b060c), kind: 'entry', target: adr(0x533b0530), words: sound, fixups: [15, 16, 17, 18, 32] },
+    ...(release === '1.21' ? [simple('fdOsd', 27, 0x53897054, 'entry', 0x53897058, FRAME_ARGS, 0xe1a00006)] : []),
   ];
 }
 

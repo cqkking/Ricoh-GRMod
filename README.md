@@ -1,5 +1,14 @@
 # GR Mod
 
+> **[Branch Status: Development Terminated & Archived (`feat/dsp-subjectaf`) / 分支状态：开发终止并归档]**
+>
+> Development on the **GR IV v1.21 CEVA-XM4 Hardware DSP Subject AF** port (using Pentax K-3 III `56×56` weights) has been **formally terminated** after full hardware validation (Batch v1–v8), and we are pivoting to new directions:
+> - **Hardware & LiveView OSD Pipeline Proven**: Zero-crash CEVA-XM4 DSP loading, SMP timing (~91 ms/run), vertical orientation (`0xd8`), and native LiveView OSD white-box injection (`0x53897054`, ~940 continuous live DSP runs with 0 crashes in Batch v8) are all verified end-to-end.
+> - **Model Ceiling Confirmed**: Real-world testing proved the bottleneck is the Pentax K-3 III `56×56` network itself—a low-resolution generic foreground saliency detector without dedicated face/eye/pet semantic heads. In cluttered scenes (e.g., floral backgrounds) the box drifts onto high-contrast textures, profile shots hover on torso/back edges, and flat/low-contrast cats remain unreliable.
+> - **Full Hardware Validation Report**: See [`docs/GR4_CEVA_DSP_SubjectAF_Archive_2026-12-26.md`](docs/GR4_CEVA_DSP_SubjectAF_Archive_2026-12-26.md).
+>
+> 本分支（基于 Pentax K-3 III `56×56` 权重的 GR IV v1.21 CEVA-XM4 硬件 DSP 主体识别移植）已完成全部真机硬件与实时取景 OSD 白框链路验证（Batch v8 后台稳定完成约 940 次实时 DSP 推理、0 崩溃）。实拍结果已明确证实体验上限受限于 K-3 III 56×56 通用显著性模型本身（复杂花丛场景易乱飘、侧身漂移至后背、猫脸无法稳定识别），现**正式声明终止该路线开发并归档，后续将更换新方向再进行**。完整数据与实拍记录见 [`docs/GR4_CEVA_DSP_SubjectAF_Archive_2026-12-26.md`](docs/GR4_CEVA_DSP_SubjectAF_Archive_2026-12-26.md)。
+
 Customize your Ricoh GR with your own Image Control presets, aspect ratios, and power-off images—plus additional shooting and display options.
 
 **[Download for Windows, macOS, or Android](https://github.com/Maxwooow/Ricoh-GRMod/releases)** · **[Get the iPhone and iPad app](https://apps.apple.com/app/id6834232648)**

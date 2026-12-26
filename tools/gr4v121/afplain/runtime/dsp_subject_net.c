@@ -479,6 +479,73 @@ static int scan_heatmap_k3(uint32_t orient, uint32_t luma_var,
     }
 
     if (cnt >= min_cnt && sum_w > 0u) {
+      /* Gravity-aware upper-head bias for tall Ch1 human blobs: in upright tensor
+       * coords (tr in 0..55), smaller tr is always gravity-UP regardless of orient.
+       * When a Ch1 blob spans >= 8 upright rows (torso+head), lock onto its upper 30% band. */
+      if (tier == 1u) {
+        int32_t ctr, ctc;
+        if (orient == 0u)      { ctr = cr;       ctc = cc; }
+        else if (orient == 1u) { ctr = 55 - cc;  ctc = cr; }
+        else if (orient == 2u) { ctr = 55 - cr;  ctc = 55 - cc; }
+        else                   { ctr = cc;       ctc = 55 - cr; }
+
+        int32_t min_tr = 55, max_tr = 0, min_tc = 55, max_tc = 0;
+        for (ar = 0u; ar < LB_ACTIVE_H; ar++) {
+          int32_t sr_i = (int32_t)(LB_ROW_MIN + ar);
+          for (sc = 0u; sc < 56u; sc++) {
+            int32_t sc_i = (int32_t)sc, tr_i, tc_i;
+            if (orient == 0u)      { tr_i = sr_i;      tc_i = sc_i; }
+            else if (orient == 1u) { tr_i = 55 - sc_i; tc_i = sr_i; }
+            else if (orient == 2u) { tr_i = 55 - sr_i; tc_i = 55 - sc_i; }
+            else                   { tr_i = sc_i;      tc_i = 55 - sr_i; }
+            if (tr_i < ctr - 16 || tr_i > ctr + 8 || tc_i < ctc - 10 || tc_i > ctc + 10) continue;
+            uint32_t idx = ((uint32_t)tr_i << 6) + (uint32_t)tc_i;
+            uint32_t o1 = softmax_other(hm1[idx], hm0[idx], hm2[idx]);
+            if (o1 <= CH1_OTHER_MAX) {
+              if (tr_i < min_tr) min_tr = tr_i;
+              if (tr_i > max_tr) max_tr = tr_i;
+              if (tc_i < min_tc) min_tc = tc_i;
+              if (tc_i > max_tc) max_tc = tc_i;
+            }
+          }
+        }
+        if (max_tr >= min_tr && (max_tr - min_tr + 1) >= 8 && (max_tr - min_tr) > (max_tc - min_tc)) {
+          uint32_t span_tr = (uint32_t)(max_tr - min_tr + 1);
+          uint32_t band_h = dsp_udiv(span_tr * 3u, 10u);
+          if (band_h < 3u) band_h = 3u;
+          int32_t band_max = min_tr + (int32_t)band_h;
+          uint32_t u_cnt = 0u, u_sw = 0u, u_sr = 0u, u_sc = 0u;
+          int32_t u_min_r = 55, u_max_r = 0, u_min_c = 55, u_max_c = 0;
+          for (ar = 0u; ar < LB_ACTIVE_H; ar++) {
+            int32_t sr_i = (int32_t)(LB_ROW_MIN + ar);
+            for (sc = 0u; sc < 56u; sc++) {
+              int32_t sc_i = (int32_t)sc, tr_i, tc_i;
+              if (orient == 0u)      { tr_i = sr_i;      tc_i = sc_i; }
+              else if (orient == 1u) { tr_i = 55 - sc_i; tc_i = sr_i; }
+              else if (orient == 2u) { tr_i = 55 - sr_i; tc_i = 55 - sc_i; }
+              else                   { tr_i = sc_i;      tc_i = 55 - sr_i; }
+              if (tr_i < min_tr || tr_i > band_max || tc_i < ctc - 10 || tc_i > ctc + 10) continue;
+              uint32_t idx = ((uint32_t)tr_i << 6) + (uint32_t)tc_i;
+              uint32_t o1 = softmax_other(hm1[idx], hm0[idx], hm2[idx]);
+              if (o1 <= CH1_OTHER_MAX) {
+                uint32_t w = 256u - o1;
+                u_cnt++; u_sw += w;
+                u_sr += w * (uint32_t)sr_i;
+                u_sc += w * (uint32_t)sc_i;
+                if (sr_i < u_min_r) u_min_r = sr_i;
+                if (sr_i > u_max_r) u_max_r = sr_i;
+                if (sc_i < u_min_c) u_min_c = sc_i;
+                if (sc_i > u_max_c) u_max_c = sc_i;
+              }
+            }
+          }
+          if (u_cnt >= min_cnt && u_sw > 0u) {
+            sum_w = u_sw; sum_r = u_sr; sum_c = u_sc;
+            min_r = u_min_r; max_r = u_max_r; min_c = u_min_c; max_c = u_max_c;
+          }
+        }
+      }
+
       /* Convert active sensor coords (sr in 9..46, sc in 0..55) -> Q16 [0..65536] without 32-bit overflow */
       uint32_t cx_q8  = dsp_udiv((sum_c << 8) + (sum_w >> 1), sum_w);
       uint32_t cx_q16 = dsp_udiv((cx_q8 << 8) + 28u, 56u);

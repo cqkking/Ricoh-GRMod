@@ -89,6 +89,9 @@ struct pl_state {
  struct aft_subject box;uint32_t box_id,box_tick;
  uint32_t latched,latch_id;struct aft_subject latch;   /* AF task only */
  volatile uint32_t cue_id,cue_tick;
+ uint32_t osd_valid,osd_miss,osd_last_tick,osd_box_tick;
+ uint32_t osd_x0,osd_y0,osd_x1,osd_y1;
+ uint32_t osd_runs,osd_hits;
 };
 typedef char state_bounded[(sizeof(struct pl_state)<=0x28000u)?1:-1];
 typedef char context_layout[(sizeof(struct s1_module_ctx)==80u)?1:-1];
@@ -498,6 +501,83 @@ static void photo(const struct s1_module_ctx*k,uintptr_t owner,uint32_t op){
   }
  }
 }
+/* ---- LiveView FaceDetectionService OSD white-box injection (FD task) ---- */
+static inline int osd_ddr_ok(uintptr_t p){return (p-0x40000000u)<0xa0000000u;}
+static void fd_osd(struct pl_state*s,const struct s1_module_ctx*k,const uint32_t*r){
+ uintptr_t fds=r[4],fd_svc,res_arr;
+ uint32_t fd_w,fd_h,age=0,status=PL_MODEL_STALE;
+ struct subj_result result;struct subj_header h;
+ if(!osd_ddr_ok(fds))return;
+ fd_svc=r32(fds,0x38u);res_arr=r32(fds,0x78u);
+ if(!osd_ddr_ok(fd_svc)||!osd_ddr_ok(res_arr))return;
+ fd_w=*(const volatile uint16_t*)(fds+0xfcu);
+ fd_h=*(const volatile uint16_t*)(fds+0xfeu);
+ if(fd_w<48u||fd_w>2048u||fd_h<48u||fd_h>2048u)return;
+ /* Native FotoNation frontal face/eye always wins with zero latency */
+ if(r32(fd_svc,0x30u)!=0u){s->osd_valid=0u;s->osd_miss=0u;return;}
+ if(mode_gate()!=GATE_OK){s->osd_valid=0u;s->osd_miss=0u;return;}
+ /* Throttled background DSP inference (~6-8 Hz), mutex-free CAS against half-press */
+ if((s->tick-s->osd_last_tick)>=6u&&cas(&s->s1_busy,0u,1u)){
+  s->osd_last_tick=s->tick;
+  if(newest_frame(s,&age)&&age<=PL_FRESH_TICKS){
+   zero(&result,sizeof(result));
+   status=(uint32_t)subj_check(k->model,k->model_bytes,&h);
+   if(!status&&(h.in_w!=TW||h.in_h!=TH))status=SUBJ_BAD_MODEL;
+   if(!status)status=(uint32_t)subj_run(s->work_rgb,k->model,k->model_bytes,s->net_work,sizeof(s->net_work),&result);
+   s->osd_runs++;
+   if(status==SUBJ_OK){
+    s->osd_x0=result.x0_q16;s->osd_y0=result.y0_q16;
+    s->osd_x1=result.x1_q16;s->osd_y1=result.y1_q16;
+    s->osd_box_tick=s->tick?s->tick:1u;
+    s->osd_valid=1u;s->osd_miss=0u;s->osd_hits++;
+   }else{
+    s->osd_miss++;
+    if(s->osd_miss>=2u)s->osd_valid=0u;
+   }
+  }
+  barrier();s->s1_busy=0u;barrier();
+ }
+ /* Submit cached AI box to m_DetectedFaceResult[0] so stock UpdateFaceDetectionResult draws white box */
+ if(s->osd_valid&&s->osd_box_tick&&(s->tick-s->osd_box_tick)<=24u){
+  uint32_t left=(s->osd_x0*fd_w)>>8;
+  uint32_t top=(s->osd_y0*fd_h)>>8;
+  uint32_t right=(s->osd_x1*fd_w)>>8;
+  uint32_t bottom=(s->osd_y1*fd_h)>>8;
+  uint32_t bw=(right>left)?(right-left):0x2400u;
+  uint32_t bh=(bottom>top)?(bottom-top):0x2400u;
+  uint32_t cx=left+(bw>>1),cy=top+(bh>>1);
+  uint32_t max_w=fd_w<<8,max_h=fd_h<<8,fid;
+  if(bw<0x2400u)bw=0x2400u;
+  if(bh<0x2400u)bh=0x2400u;
+  if(bw>0x7000u)bw=0x7000u;
+  if(bh>0x7000u)bh=0x7000u;
+  if(bw>max_w)bw=max_w;
+  if(bh>max_h)bh=max_h;
+  left=(cx>(bw>>1))?(cx-(bw>>1)):0u;
+  top=(cy>(bh>>1))?(cy-(bh>>1)):0u;
+  if(left+bw>max_w)left=max_w-bw;
+  if(top+bh>max_h)top=max_h-bh;
+  zero((void*)res_arr,0x64u);
+  *(volatile uint32_t*)(res_arr+0x00u)=left;
+  *(volatile uint32_t*)(res_arr+0x04u)=top;
+  *(volatile uint32_t*)(res_arr+0x08u)=bw;
+  *(volatile uint32_t*)(res_arr+0x0cu)=bh;
+  *(volatile uint32_t*)(res_arr+0x4cu)=95u;
+  fid=r32(fds,0x118u);if(!fid)fid=1u;
+  *(volatile uint32_t*)(res_arr+0x50u)=fid;
+  *(volatile uint32_t*)(fds+0x100u)=left+(bw>>1);
+  *(volatile uint32_t*)(fds+0x104u)=top+(bh>>1);
+  *(volatile uint32_t*)(fds+0x108u)=bw;
+  *(volatile uint32_t*)(fds+0x10cu)=bh;
+  *(volatile uint32_t*)(fds+0x118u)=fid;
+  *(volatile uint32_t*)(fds+0x11cu)=fid;
+  *(volatile uint8_t*)(fds+0x13cu)=1u;
+  *(volatile uint8_t*)(fds+0x121u)=0u;
+  *(volatile uint16_t*)(fds+0x124u)=0u;
+  *(volatile uint32_t*)(fd_svc+0x30u)=1u;
+  *(volatile uint32_t*)(fd_svc+0x34u)=0u;
+ }
+}
 uint32_t af_s1_dispatch(uint32_t op,uintptr_t a,uintptr_t b,const struct s1_module_ctx*k){
  struct pl_state*s;uint32_t*r=(uint32_t*)a;(void)b;
  if(!ctx_ok(k))return 0;
@@ -513,6 +593,7 @@ uint32_t af_s1_dispatch(uint32_t op,uintptr_t a,uintptr_t b,const struct s1_modu
  /* End of a stock AF pass: region/rectangle reads outside a pass get the stock answer again. */
  case PL_OP_AF_END:st()->seen|=64u;if(r[5]==CAF&&(s=state())!=0)s->latched=0;return 0;
  case PL_OP_SOUND:st()->seen|=8u;return (s=state())!=0?sound(s,k,r):0;
+ case PL_OP_FD_OSD:st()->seen|=256u;if((s=state())!=0)fd_osd(s,k,r);return 0;
  default:return 0;
  }
 }
