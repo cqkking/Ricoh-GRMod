@@ -306,20 +306,30 @@ def run_suite(release: str, off_path: str, bld_path: str):
         t0 = struct.unpack_from('<4H', emu.uc.mem_read(obj + 0xdb8, 8))
         t1 = struct.unpack_from('<4H', emu.uc.mem_read(obj + 0xdca, 8))
         tbl_c = struct.unpack_from('<19H', emu.uc.mem_read(obj + 0x488 + 0x12 * 0x26, 38))
-        return t0, t1, tbl_c
+        tbl_b = struct.unpack_from('<14H', emu.uc.mem_read(obj + 0x23c + 0x12 * 0x1c, 28))
+        other_tb = {m: struct.unpack_from('<14H', emu.uc.mem_read(obj + 0x23c + m * 0x1c, 28)) for m in (0x00, 0x01, 0x02, 0x03, 0x04, 0x0a, 0x13)}
+        other_tc = {m: struct.unpack_from('<19H', emu.uc.mem_read(obj + 0x488 + m * 0x26, 38)) for m in (0x00, 0x01, 0x02, 0x03, 0x04, 0x0a, 0x13)}
+        return t0, t1, tbl_c, tbl_b, other_tb, other_tc
 
-    off_t0, off_t1, off_tc = run_map_init_tiles(off)
-    bld_t0, bld_t1, bld_tc = run_map_init_tiles(bld)
+    off_t0, off_t1, off_tc, off_tb, off_otb, off_otc = run_map_init_tiles(off)
+    bld_t0, bld_t1, bld_tc, bld_tb, bld_otb, bld_otc = run_map_init_tiles(bld)
     check('Map 0x12 SRO Dual-Tile split: 4K (2360/2232) -> 3K (1600/1472, 1472+1600==3072)',
           off_t0 == (0, 2360, 0, 64) and off_t1 == (2232, 2360, 64, 0)
           and bld_t0 == (0, 1600, 0, 64) and bld_t1 == (1472, 1600, 64, 0)
           and bld_t1[0] + bld_t1[1] == 3072,
           f'off=({off_t0},{off_t1}) bld=({bld_t0},{bld_t1})')
-    check('Map 0x12 Table C 2x2 invariants (OX=24, Win0=349, (Win0-25)%4==0, pitchV=2, fullH=3136)',
-          bld_tc[0] == 1536 and bld_tc[1] == 1760 and bld_tc[2] == 24 and bld_tc[4] == 0
+    check('Map 0x12 Table C 2x2 invariants (OX=24, C3=94, C10=12, C11=0, C15=94, Win0=349, pitchV=2, fullH=3136)',
+          bld_tc[0] == 1536 and bld_tc[1] == 1760 and bld_tc[2] == 24 and bld_tc[3] == 94 and bld_tc[4] == 0
           and bld_tc[5] == 162 and bld_tc[6] == 349 and (bld_tc[6] - 25) % 4 == 0
-          and bld_tc[12] == 3136 and bld_tc[13] == 1760 and bld_tc[17] == 2 and bld_tc[18] == 3136,
+          and bld_tc[10] == 12 and bld_tc[11] == 0 and bld_tc[12] == 3136 and bld_tc[13] == 1760
+          and bld_tc[15] == 94 and bld_tc[17] == 2 and bld_tc[18] == 3136,
           f'bld_tc={list(bld_tc)}')
+    check('Map 0x12 Table B 2x2 OB invariants (OrgH=24, ClpV=10 even, VStart=94, ActH=1744) & other maps untouched',
+          off_tb[0] == 54 and off_tb[3] == 22 and off_tb[5] == 106 and off_tb[7] == 1600
+          and bld_tb[0] == 24 and bld_tb[1] == 82 and bld_tb[2] == 2064 and bld_tb[3] == 10 and (bld_tb[3] % 2 == 0)
+          and bld_tb[5] == 94 and bld_tb[7] == 1744
+          and bld_otb == off_otb and bld_otc == off_otc,
+          f'off_tb={list(off_tb)} bld_tb={list(bld_tb)} otb_eq={bld_otb == off_otb} otc_eq={bld_otc == off_otc}')
 
     # 13. GetVerticalSkip(r7 = 0x0b) -> 2 (was 1), other modes unchanged
     for emu_tag, emu, exp_0b in [('official', off, 1), ('built 3K', bld, 2)]:

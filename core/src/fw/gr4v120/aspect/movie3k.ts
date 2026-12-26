@@ -94,6 +94,13 @@ const MAP12_SLVSEC_BITS = byRelease({ '1.20': 0x538aad30, '1.21': 0x538ab9d8 });
 const MAP12_SRO_T1_START = byRelease({ '1.20': 0x538a9d9c, '1.21': 0x538aaa44 });
 const MAP12_SRO_T0_WIDTH = byRelease({ '1.20': 0x538a9e40, '1.21': 0x538aaae8 });
 const MAP12_SRO_T1_WIDTH = byRelease({ '1.20': 0x538a9e78, '1.21': 0x538aab20 });
+const MAP12_TC3_VSTART = byRelease({ '1.20': 0x538a98cc, '1.21': 0x538aa574 });
+const MAP12_TC11_OBV2 = byRelease({ '1.20': 0x538a9908, '1.21': 0x538aa5b0 });
+const MAP12_TC15_OBEND = byRelease({ '1.20': 0x538a9924, '1.21': 0x538aa5cc });
+const MAP12_TB0_OB_ORGH = byRelease({ '1.20': 0x538a9d40, '1.21': 0x538aa9e8 });
+const MAP12_TB7_ACT_H = byRelease({ '1.20': 0x538a9d5c, '1.21': 0x538aaa04 });
+const MAP12_TB3_CLPOB_V = byRelease({ '1.20': 0x538a9d74, '1.21': 0x538aaa1c });
+const MAP12_TB5_VSTART = byRelease({ '1.20': 0x538a9d84, '1.21': 0x538aaa2c });
 
 const PITCH_H_JT12 = byRelease({ '1.20': 0x538a9f84, '1.21': 0x538aac2c });
 const PITCH_H_ORIG = byRelease({ '1.20': 0x538a9f8c, '1.21': 0x538aac34 });
@@ -185,10 +192,23 @@ export function installMovie3k(patch: Patch): void {
   patchWord(patch, MAP12_TOT_H, 0xe3a0cea2, 0xe300c6e0, '3K 2x2: Map 0x12 total H = 1760');
   const tileStub = patch.append((at) => [
     0xe3005600, // movw r5, #0x600 (DmaSizeH = 1536 = 24*64, 256-byte DMA aligned, 48+3072=3120<=3122)
+    0xe3a0600c, // mov  r6, #12    (Map 0x12 Table C[10] = 12 = 24/2 vertical OB lines; r6 is overwritten at +0xc4)
     0xe18450b1, // strh r5, [r4, r1]
-    branchWord(at + 8, MAP12_TILE_STRH + 4),
+    branchWord(at + 12, MAP12_TILE_STRH + 4),
   ], 16);
-  patchWord(patch, MAP12_TILE_STRH, 0xe18450b1, branchWord(MAP12_TILE_STRH, tileStub), '3K 2x2: Map 0x12 Dual-Tile DmaSizeH = 1536');
+  patchWord(patch, MAP12_TILE_STRH, 0xe18450b1, branchWord(MAP12_TILE_STRH, tileStub), '3K 2x2: Map 0x12 Dual-Tile DmaSizeH = 1536 & Table C[10] = 12');
+
+  // P5d: Map 0x12 2x2 Optical Black (OB) geometry — IMX571 on-die CLPOB_V (reg 0x004d) & Milbeaut SetupTopObCorrect0/1
+  // 1x1 has 24 vertical OB lines (C10=22, C11=2, TB3=22); 3x3 has 8 (C10=8, C11=0, TB3=6); 5x5 has 4 (C10=4, C11=0, TB3=2).
+  // 2x2 readout has 24/2 = 12 vertical OB lines (C10=12, C11=0, TB3=10 [must be even]). Leaving TB3=22 caused IMX571 CLPOB_V
+  // and Milbeaut TopObCorrect0/1 to sample 10 active image lines past OB, producing column-wise blue/magenta vertical bands.
+  patchWord(patch, MAP12_TC3_VSTART, 0xe3a0506a, 0xe3a0505e, '3K 2x2: Map 0x12 Table C[3] = 94 (82 + 12 OB)');
+  patchWord(patch, MAP12_TC11_OBV2, 0xe1c291b6, 0xe1c231b6, '3K 2x2: Map 0x12 Table C[11] = 0 (strh r3, [r2, #0x16]; C10+C11 = 12)');
+  patchWord(patch, MAP12_TC15_OBEND, 0xe3a0506a, 0xe3a0505e, '3K 2x2: Map 0x12 Table C[15] = 94 (82 + 12 OB)');
+  patchWord(patch, MAP12_TB0_OB_ORGH, 0xe3a05036, 0xe3a05018, '3K 2x2: Map 0x12 Table B[0] ObDetectOriginH = 24 (matches OX)');
+  patchWord(patch, MAP12_TB3_CLPOB_V, 0xe3a01016, 0xe3a0100a, '3K 2x2: Map 0x12 Table B[3] CLPOB_V / TopObCorrect SizeV = 10 (even, 12-2)');
+  patchWord(patch, MAP12_TB5_VSTART, 0xe3a0106a, 0xe3a0105e, '3K 2x2: Map 0x12 Table B[5] ActiveVStart = 94 (82 + 12 OB)');
+  patchWord(patch, MAP12_TB7_ACT_H, 0xe3a05d19, 0xe30056d0, '3K 2x2: Map 0x12 Table B[7] ActiveH = 1744 (0x6d0)');
 
   // P5b: LiveView Map 0x12 Dual-Tile LDIV/pipe width (2400 -> 1600) & SLVS-EC receiver 12-bit (#1 -> #4)
   // SetupLdiv (0x5387ad2c) programs SEN Line Divider Pipe 0 & Pipe 1 output widths directly from pf4+0x02;
