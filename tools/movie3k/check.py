@@ -45,6 +45,7 @@ ADDRS = {
         static_disp_1=0x54079510, static_disp_2=0x54079588,
         switch_fn=0x538ad500, latch_addr=0x55839045,
         get_sync_signal_fn=0x53973890,
+        map_init_fn=0x538a9140, map_init_end=0x538a9f08,
     ),
     '1.21': dict(
         phase_buf_sz=0x536509c0,
@@ -66,6 +67,7 @@ ADDRS = {
         static_disp_1=0x5407ad00, static_disp_2=0x5407ad78,
         switch_fn=0x538ae1a8, latch_addr=0x55839045,
         get_sync_signal_fn=0x53974e58,
+        map_init_fn=0x538a9de8, map_init_end=0x538aabb0,
     ),
 }
 
@@ -184,7 +186,7 @@ def run_suite(release: str, off_path: str, bld_path: str):
     bld.call(a['map12_tile_strh'] - 4, a['map12_tile_strh'] + 4, regs={UC_ARM_REG_R4: r4_buf, UC_ARM_REG_R5: 0x999})
     tile_w = struct.unpack('<H', bld.uc.mem_read(r4_buf + 0x734, 2))[0]
     pc_tile = bld.uc.reg_read(UC_ARM_REG_PC)
-    check('Map 0x12 tileStub writes tile_w=1536 and returns cleanly', tile_w == 1536 and pc_tile == a['map12_tile_strh'] + 4 and tile_w * 2 <= 3104, f'tile_w={tile_w} pc={pc_tile:#x}')
+    check('Map 0x12 tileStub writes tile_w=1552 and returns cleanly', tile_w == 1552 and pc_tile == a['map12_tile_strh'] + 4 and tile_w * 2 <= 3104, f'tile_w={tile_w} pc={pc_tile:#x}')
 
     # 5. Step B Slot 3 & Codec Getters (slot 3 = 3K, slots 0/1/2/4 untouched)
     getters = [
@@ -271,6 +273,41 @@ def run_suite(release: str, off_path: str, bld_path: str):
     check('GetSyncSignal(GR4_mode=5) -> 0x1f (2x2 37.53 fps) without altering modes 0/6/10/11',
           sync_5 == 0x1f and sync_others == sync_off,
           f'bld(5)={sync_5:#x} others={ {k: hex(v) for k, v in sync_others.items()} }')
+
+
+    # 12. Map 0x12 SRO Dual-Tile split geometry (+0xdb8/+0xdca) for 3K active_W = 3104
+    def run_map_init_tiles(emu: Emu):
+        obj = SCRATCH + 0x6000
+        emu.uc.mem_write(obj, b'\x00' * 0x1000)
+        tile_insn = struct.unpack_from('<I', emu.uc.mem_read(a['map12_tile_strh'], 4))[0]
+        cave_lo = cave_hi = 0
+        if (tile_insn & 0xff000000) == 0xea000000:
+            imm = tile_insn & 0x00ffffff
+            if imm & 0x00800000:
+                imm -= 0x01000000
+            cave_lo = a['map12_tile_strh'] + 8 + (imm << 2)
+            cave_hi = cave_lo + 0x40
+        def skip_ext(uc, address, size, user_data):
+            if (a['map_init_fn'] <= address <= a['map_init_end']) or (cave_lo <= address < cave_hi):
+                return
+            uc.reg_write(UC_ARM_REG_R0, 0)
+            uc.reg_write(UC_ARM_REG_PC, uc.reg_read(UC_ARM_REG_LR))
+        h = emu.uc.hook_add(UC_HOOK_CODE, skip_ext)
+        try:
+            emu.call(a['map_init_fn'], a['map_init_end'], regs={UC_ARM_REG_R0: obj}, max_insns=20000)
+        finally:
+            emu.uc.hook_del(h)
+        t0 = struct.unpack_from('<4H', emu.uc.mem_read(obj + 0xdb8, 8))
+        t1 = struct.unpack_from('<4H', emu.uc.mem_read(obj + 0xdca, 8))
+        return t0, t1
+
+    off_t0, off_t1 = run_map_init_tiles(off)
+    bld_t0, bld_t1 = run_map_init_tiles(bld)
+    check('Map 0x12 SRO Dual-Tile split: 4K (2360/2232) -> 3K (1616/1488, 1488+1616==3104)',
+          off_t0 == (0, 2360, 0, 64) and off_t1 == (2232, 2360, 64, 0)
+          and bld_t0 == (0, 1616, 0, 64) and bld_t1 == (1488, 1616, 64, 0)
+          and bld_t1[0] + bld_t1[1] == 3104,
+          f'off=({off_t0},{off_t1}) bld=({bld_t0},{bld_t1})')
 
     print(f'ALL GR IV {release} CHECKS PASSED!\n')
 
