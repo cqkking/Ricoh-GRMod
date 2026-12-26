@@ -12,8 +12,9 @@
  *   * Rewires Sony IMX571BQR `GR4_mode = 0x05` to 12-bit 0x54 base (`M0A/M0B`) + `reg 0x0001 = 5`
  *     (native on-die 2x2 full-width 12-bit readout: 3122x2084 @ 37.55 fps).
  *   * `UpdateCisMode` 4K branch (`r7 = 0x0b`): selects mode 5, disables H-crop, sets 12-bit mask.
- *   * `ImageMapParameterSettingLiveViewKb636` Map `0x12`: 3136x1760 total, 3104x1744 active,
- *     Dual-Tile `tile_w = 1536` (`0x600`), `Win0 = 187`, `H_start = 0`, `V_start = 162`.
+ *   * `ImageMapParameterSettingLiveViewKb636` Map `0x12`: 3136x1760 total, 3072x1744 active,
+ *     Dual-Tile `tile_w = 1536` (`0x600`), `OX = 24`, `Win0 = 349` (`162*2+25`), `pitchV = 2`,
+ *     `fullH = 3136`, `H_start = 0`, `V_start = 162`.
  *   * `GetPixelPitchSizeH/V` Map `0x12`: returns 2x2 pitch (without touching Maps 0x00/0x01/0x0a).
  *   * Kind-5 phase buffer expanded from 0x0a to 0x10 (614 KB) for safety.
  * - Step B (3K 3072x1728 H.264 Recording Pipeline, active only for `movie_size = 3`):
@@ -78,10 +79,13 @@ const CIS_MASK12 = byRelease({ '1.20': 0x5388376c, '1.21': 0x53884414 });
 const MAP12_ACT_H = byRelease({ '1.20': 0x538a92f0, '1.21': 0x538a9f98 });
 const MAP12_TOT_W = byRelease({ '1.20': 0x538a93d0, '1.21': 0x538aa078 });
 const MAP12_ACT_W = byRelease({ '1.20': 0x538a93d8, '1.21': 0x538aa080 });
+const MAP12_OX = byRelease({ '1.20': 0x538a991c, '1.21': 0x538aa5c4 });
 const MAP12_HSTART = byRelease({ '1.20': 0x538a992c, '1.21': 0x538aa5d4 });
 const MAP12_TOT_W2 = byRelease({ '1.20': 0x538a9934, '1.21': 0x538aa5dc });
 const MAP12_VSTART = byRelease({ '1.20': 0x538a9944, '1.21': 0x538aa5ec });
+const MAP12_FULLH = byRelease({ '1.20': 0x538a9950, '1.21': 0x538aa5f8 });
 const MAP12_WIN0 = byRelease({ '1.20': 0x538a9954, '1.21': 0x538aa5fc });
+const MAP12_PITCHV = byRelease({ '1.20': 0x538a995c, '1.21': 0x538aa604 });
 const MAP12_TOT_H = byRelease({ '1.20': 0x538a996c, '1.21': 0x538aa614 });
 const MAP12_TILE_STRH = byRelease({ '1.20': 0x538a98c8, '1.21': 0x538aa570 });
 const MAP12_SLVSEC_BITS = byRelease({ '1.20': 0x538aad30, '1.21': 0x538ab9d8 });
@@ -95,6 +99,10 @@ const PITCH_H_RET = byRelease({ '1.20': 0x538a9f90, '1.21': 0x538aac38 });
 const PITCH_V_JT12 = byRelease({ '1.20': 0x538aa054, '1.21': 0x538aacfc });
 const PITCH_V_ORIG = byRelease({ '1.20': 0x538aa05c, '1.21': 0x538aad04 });
 const PITCH_V_RET = byRelease({ '1.20': 0x538aa060, '1.21': 0x538aad08 });
+
+const VSKIP_JT_0B = byRelease({ '1.20': 0x53882ff4, '1.21': 0x53883c9c });
+const VSKIP_ORIG = byRelease({ '1.20': 0x53883058, '1.21': 0x53883d00 });
+const VSKIP_RET = byRelease({ '1.20': 0x5388305c, '1.21': 0x53883d04 });
 
 // --- Step B: 3K 3072x1728 Recording Pipeline addresses (1.20 / 1.21) ---
 const TBL_W0 = byRelease({ '1.20': 0x54008528, '1.21': 0x54009d08 });
@@ -157,14 +165,17 @@ export function installMovie3k(patch: Patch): void {
   patchWord(patch, CIS_HCROP2, 0xe5c43024, 0xe1a00000, '3K 2x2: UpdateCisMode disable H-crop [r4,#0x24]');
   patchWord(patch, CIS_MASK12, 0xe3032ff0, 0xe3032ffc, '3K 2x2: UpdateCisMode 12-bit mask 0x3ffc');
 
-  // P5: ImageMapParameterSettingLiveViewKb636 Map 0x12 (3136x1760 total, 3104x1744 active, tile_w=1536, Win0=187)
+  // P5: ImageMapParameterSettingLiveViewKb636 Map 0x12 (3136x1760 total, 3072x1744 active, tile_w=1536, OX=24, Win0=349, pitchV=2, fullH=3136)
   patchWord(patch, MAP12_ACT_H, 0xe3008a18, 0xe30086d0, '3K 2x2: Map 0x12 active H = 1744');
   patchWord(patch, MAP12_TOT_W, 0xe3a0cd4a, 0xe300cc40, '3K 2x2: Map 0x12 total W = 3136');
   patchWord(patch, MAP12_ACT_W, 0xe301c1f0, 0xe300cc00, '3K 2x2: Map 0x12 active W = 3072');
+  patchWord(patch, MAP12_OX, 0xe3a0c030, 0xe3a0c018, '3K 2x2: Map 0x12 OX = 24 (half of 48, 24+3072=3096<=3122)');
   patchWord(patch, MAP12_HSTART, 0xe3a0ce32, 0xe3a0c000, '3K 2x2: Map 0x12 H_start = 0');
   patchWord(patch, MAP12_TOT_W2, 0xe3a01d4a, 0xe3001c40, '3K 2x2: Map 0x12 total W2 = 3136');
   patchWord(patch, MAP12_VSTART, 0xe3a0cfc7, 0xe3a0c0a2, '3K 2x2: Map 0x12 V_start = 162');
-  patchWord(patch, MAP12_WIN0, 0xe300c335, 0xe300c0bb, '3K 2x2: Map 0x12 Win0 = 187');
+  patchWord(patch, MAP12_FULLH, 0xe3a05d62, 0xe3005c40, '3K 2x2: Map 0x12 Table C[18] fullH = 3136 (6272/2)');
+  patchWord(patch, MAP12_WIN0, 0xe300c335, 0xe300c15d, '3K 2x2: Map 0x12 Win0 = 349 (162*2+25, (349-25)%4==0)');
+  patchWord(patch, MAP12_PITCHV, 0xe3a00001, 0xe3a00002, '3K 2x2: Map 0x12 Table C[17] pitchV = 2');
   patchWord(patch, MAP12_TOT_H, 0xe3a0cea2, 0xe300c6e0, '3K 2x2: Map 0x12 total H = 1760');
   const tileStub = patch.append((at) => [
     0xe3005600, // movw r5, #0x600 (DmaSizeH = 1536 = 24*64, 256-byte DMA aligned, 48+3072=3120<=3122)
@@ -194,6 +205,13 @@ export function installMovie3k(patch: Patch): void {
     branchWord(at + 4, PITCH_V_RET),
   ], 16);
   patchWord(patch, PITCH_V_JT12, PITCH_V_ORIG, pitchVStub, '3K 2x2: GetPixelPitchSizeV Map 0x12 -> 2');
+
+  // P6b: Vertical skip getter (0x53883c68 / 0x53882fc0) for r7 = 0x0b -> 2 (was 1)
+  const vskipStub = patch.append((at) => [
+    0xe3a00002, // mov r0, #2
+    branchWord(at + 4, VSKIP_RET),
+  ], 16);
+  patchWord(patch, VSKIP_JT_0B, VSKIP_ORIG, vskipStub, '3K 2x2: GetVerticalSkip(r7=0x0b) -> 2');
 
   // 3. Step B — 3K (3072x1728) H.264 Recording Pipeline (movie_size = 3 only).
   setHalf(patch, TBL_W0, 3840, 3072);

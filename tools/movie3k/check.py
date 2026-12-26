@@ -46,6 +46,7 @@ ADDRS = {
         switch_fn=0x538ad500, latch_addr=0x55839045,
         get_sync_signal_fn=0x53973890,
         map_init_fn=0x538a9140, map_init_end=0x538a9f08,
+        vskip_fn=0x53882fbc, get_cis_drive_mode_fn=0x538821fc,
     ),
     '1.21': dict(
         phase_buf_sz=0x536509c0,
@@ -68,6 +69,7 @@ ADDRS = {
         switch_fn=0x538ae1a8, latch_addr=0x55839045,
         get_sync_signal_fn=0x53974e58,
         map_init_fn=0x538a9de8, map_init_end=0x538aabb0,
+        vskip_fn=0x53883c64, get_cis_drive_mode_fn=0x53882ea4,
     ),
 }
 
@@ -299,15 +301,27 @@ def run_suite(release: str, off_path: str, bld_path: str):
             emu.uc.hook_del(h)
         t0 = struct.unpack_from('<4H', emu.uc.mem_read(obj + 0xdb8, 8))
         t1 = struct.unpack_from('<4H', emu.uc.mem_read(obj + 0xdca, 8))
-        return t0, t1
+        tbl_c = struct.unpack_from('<19H', emu.uc.mem_read(obj + 0x488 + 0x12 * 0x26, 38))
+        return t0, t1, tbl_c
 
-    off_t0, off_t1 = run_map_init_tiles(off)
-    bld_t0, bld_t1 = run_map_init_tiles(bld)
+    off_t0, off_t1, off_tc = run_map_init_tiles(off)
+    bld_t0, bld_t1, bld_tc = run_map_init_tiles(bld)
     check('Map 0x12 SRO Dual-Tile split: 4K (2360/2232) -> 3K (1600/1472, 1472+1600==3072)',
           off_t0 == (0, 2360, 0, 64) and off_t1 == (2232, 2360, 64, 0)
           and bld_t0 == (0, 1600, 0, 64) and bld_t1 == (1472, 1600, 64, 0)
           and bld_t1[0] + bld_t1[1] == 3072,
           f'off=({off_t0},{off_t1}) bld=({bld_t0},{bld_t1})')
+    check('Map 0x12 Table C 2x2 invariants (OX=24, Win0=349, (Win0-25)%4==0, pitchV=2, fullH=3136)',
+          bld_tc[0] == 1536 and bld_tc[1] == 1760 and bld_tc[2] == 24 and bld_tc[4] == 0
+          and bld_tc[5] == 162 and bld_tc[6] == 349 and (bld_tc[6] - 25) % 4 == 0
+          and bld_tc[12] == 3136 and bld_tc[13] == 1760 and bld_tc[17] == 2 and bld_tc[18] == 3136,
+          f'bld_tc={list(bld_tc)}')
+
+    # 13. GetVerticalSkip(r7 = 0x0b) -> 2 (was 1), other modes unchanged
+    for emu_tag, emu, exp_0b in [('official', off, 1), ('built 3K', bld, 2)]:
+        emu.hook_ret(a['get_cis_drive_mode_fn'], 0x0b)
+        v_0b = emu.call(a['vskip_fn'], regs={UC_ARM_REG_R0: SCRATCH, UC_ARM_REG_R1: 0})
+        check(f'GetVerticalSkip(r7=0x0b) ({emu_tag})', v_0b == exp_0b, f'val={v_0b}')
 
     print(f'ALL GR IV {release} CHECKS PASSED!\n')
 
