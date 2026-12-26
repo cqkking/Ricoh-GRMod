@@ -31,6 +31,7 @@ ADDRS = {
         imx_jt2_5=0x5397b6c8, imx_reg0001_set=0x5397c5bc, imx_write_reg=0x5397a99c,
         cis_branch=0x53883738, cis_branch_end=0x53883778,
         map12_tile_strh=0x538a98c8,
+        map12_pf4_w=0x538aad10, map12_pc4_w=0x538aab94,
         map12_slvsec_bits=0x538aad30, map12_slvsec_ret=0x538aa3d0,
         pitch_h_fn=0x538a9f20, pitch_v_fn=0x538a9ff0,
         slot3_w1_fn=0x538997c4, slot3_w2_fn=0x53899804,
@@ -54,6 +55,7 @@ ADDRS = {
         imx_jt2_5=0x5397cc90, imx_reg0001_set=0x5397db84, imx_write_reg=0x5397bf64,
         cis_branch=0x538843e0, cis_branch_end=0x53884420,
         map12_tile_strh=0x538aa570,
+        map12_pf4_w=0x538ab9b8, map12_pc4_w=0x538ab83c,
         map12_slvsec_bits=0x538ab9d8, map12_slvsec_ret=0x538ab078,
         pitch_h_fn=0x538aabc8, pitch_v_fn=0x538aac98,
         slot3_w1_fn=0x5389a46c, slot3_w2_fn=0x5389a4ac,
@@ -324,6 +326,38 @@ def run_suite(release: str, off_path: str, bld_path: str):
         emu.hook_ret(a['get_cis_drive_mode_fn'], 0x0b)
         v_0b = emu.call(a['vskip_fn'], regs={UC_ARM_REG_R0: SCRATCH, UC_ARM_REG_R1: 0})
         check(f'GetVerticalSkip(r7=0x0b) ({emu_tag})', v_0b == exp_0b, f'val={v_0b}')
+
+    # 14. Map 0x12 Dual-Tile LDIV width (pf4+0x02: 2400 -> 1600) & pc4_8+0x00 (Map 0x12 -> 1600, Maps 0x0a/0x0b -> 2400)
+    def run_pf4_w(emu: Emu):
+        sb = SCRATCH + 0x5000
+        emu.uc.mem_write(sb, b'\x00' * 0x800)
+        for i in range(4):
+            buf = sb + 0x200 + i * 0x40
+            emu.uc.mem_write(sb + 0xf4 + i * 4, struct.pack('<I', buf))
+        emu.call(a['map12_pf4_w'] - 4, a['map12_pf4_w'] + 0x14,
+                 regs={UC_ARM_REG_R9: sb, UC_ARM_REG_R3: sb})
+        return [struct.unpack_from('<H', emu.uc.mem_read(sb + 0x200 + i * 0x40 + 2, 2))[0] for i in range(4)]
+
+    off_pf4 = run_pf4_w(off)
+    bld_pf4 = run_pf4_w(bld)
+    check('Map 0x12 Dual-Tile pf4+0x02 (LDIV Pipe 0/1 width): 2400 -> 1600 (1472+1600<=3136)',
+          off_pf4 == [2400, 2400, 2400, 2400] and bld_pf4 == [1600, 1600, 1600, 1600],
+          f'off={off_pf4} bld={bld_pf4}')
+
+    def run_pc4_w(emu: Emu, map_idx: int):
+        dst = SCRATCH + 0x5900
+        emu.uc.mem_write(dst, b'\x00' * 4)
+        fp = STACK + 0x8000
+        emu.uc.mem_write(fp - 0x48, struct.pack('<I', map_idx))
+        emu.call(a['map12_pc4_w'], a['map12_pc4_w'] + 8, regs={UC_ARM_REG_R2: dst})
+        return struct.unpack_from('<H', emu.uc.mem_read(dst, 2))[0]
+
+    pc4_off = {m: run_pc4_w(off, m) for m in (0x12, 0x0b, 0x0a)}
+    pc4_bld = {m: run_pc4_w(bld, m) for m in (0x12, 0x0b, 0x0a)}
+    check('Map 0x12 pc4_8+0x00 = 1600 while Maps 0x0b/0x0a remain 2400',
+          pc4_off == {0x12: 2400, 0x0b: 2400, 0x0a: 2400}
+          and pc4_bld == {0x12: 1600, 0x0b: 2400, 0x0a: 2400},
+          f'off={pc4_off} bld={pc4_bld}')
 
     print(f'ALL GR IV {release} CHECKS PASSED!\n')
 

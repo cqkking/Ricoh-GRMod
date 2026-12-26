@@ -88,6 +88,8 @@ const MAP12_WIN0 = byRelease({ '1.20': 0x538a9954, '1.21': 0x538aa5fc });
 const MAP12_PITCHV = byRelease({ '1.20': 0x538a995c, '1.21': 0x538aa604 });
 const MAP12_TOT_H = byRelease({ '1.20': 0x538a996c, '1.21': 0x538aa614 });
 const MAP12_TILE_STRH = byRelease({ '1.20': 0x538a98c8, '1.21': 0x538aa570 });
+const MAP12_PF4_W = byRelease({ '1.20': 0x538aad10, '1.21': 0x538ab9b8 });
+const MAP12_PC4_W = byRelease({ '1.20': 0x538aab94, '1.21': 0x538ab83c });
 const MAP12_SLVSEC_BITS = byRelease({ '1.20': 0x538aad30, '1.21': 0x538ab9d8 });
 const MAP12_SRO_T1_START = byRelease({ '1.20': 0x538a9d9c, '1.21': 0x538aaa44 });
 const MAP12_SRO_T0_WIDTH = byRelease({ '1.20': 0x538a9e40, '1.21': 0x538aaae8 });
@@ -188,7 +190,20 @@ export function installMovie3k(patch: Patch): void {
   ], 16);
   patchWord(patch, MAP12_TILE_STRH, 0xe18450b1, branchWord(MAP12_TILE_STRH, tileStub), '3K 2x2: Map 0x12 Dual-Tile DmaSizeH = 1536');
 
-  // P5b: LiveView Map 0x12 SLVS-EC receiver bit depth: 10-bit (#1) -> 12-bit (#4) to match Readout mode 5
+  // P5b: LiveView Map 0x12 Dual-Tile LDIV/pipe width (2400 -> 1600) & SLVS-EC receiver 12-bit (#1 -> #4)
+  // SetupLdiv (0x5387ad2c) programs SEN Line Divider Pipe 0 & Pipe 1 output widths directly from pf4+0x02;
+  // leaving pf4+0x02 at 2400 caused LDIV Pipe 1 (1472 + 2400 = 3872 > 3136) to overflow the 3136-px sensor line.
+  // 1600 (0x640) matches SRO Tile width 1600 (1472 + 1600 = 3072 <= 3136, OX 24 + DmaSizeH 1536 = 1560 <= 1600,
+  // and 12-bit packed stride pf4+0x10 = 1600 * 3 / 2 = 2400 bytes, 32-byte aligned).
+  patchWord(patch, MAP12_PF4_W, 0xe3a01e96, 0xe3a01d19, '3K 2x2: Map 0x12 Dual-Tile pf4+0x02 (LDIV width) = 1600 (0x640)');
+  const pc4WStub = patch.append((at) => [
+    0xe51b3048, // ldr   r3, [fp, #-0x48]  (current map index)
+    0xe3530012, // cmp   r3, #0x12
+    0x03a03d19, // moveq r3, #0x640        (1600 for Map 0x12)
+    0x13a03e96, // movne r3, #0x960        (2400 for Maps 0x00/0x01/0x0a/0x0b)
+    branchWord(at + 16, MAP12_PC4_W + 4),
+  ], 16);
+  patchWord(patch, MAP12_PC4_W, 0xe3a03e96, branchWord(MAP12_PC4_W, pc4WStub), '3K 2x2: Map 0x12 Dual-Tile pc4_8+0x00 = 1600 (0x640)');
   patchWord(patch, MAP12_SLVSEC_BITS, 0xe3a01001, 0xe3a01004, '3K 2x2: Map 0x12 SLVS-EC receiver 12-bit (mov r1, #4)');
 
   // P5c: LiveView Map 0x12 SRO Dual-Tile split geometry (+0xdb8/+0xdca) for active_W = 3104 (half = 1552, overlap = 64)
