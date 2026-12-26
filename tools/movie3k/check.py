@@ -44,6 +44,7 @@ ADDRS = {
         static_tbl_32=0x53de99a8, static_tbl_16=0x53fd8bd8,
         static_disp_1=0x54079510, static_disp_2=0x54079588,
         switch_fn=0x538ad500, latch_addr=0x55839045,
+        get_sync_signal_fn=0x53973890,
     ),
     '1.21': dict(
         phase_buf_sz=0x536509c0,
@@ -64,6 +65,7 @@ ADDRS = {
         static_tbl_32=0x53deb040, static_tbl_16=0x53fda360,
         static_disp_1=0x5407ad00, static_disp_2=0x5407ad78,
         switch_fn=0x538ae1a8, latch_addr=0x55839045,
+        get_sync_signal_fn=0x53974e58,
     ),
 }
 
@@ -260,6 +262,15 @@ def run_suite(release: str, off_path: str, bld_path: str):
     check('Map 0x12 SLVS-EC receiver bit depth: 10-bit (#1) -> 12-bit (#4)',
           off_a == [1, 1, 1, 1] and off_b == [1, 1, 1, 1] and bld_a == [4, 4, 4, 4] and bld_b == [4, 4, 4, 4],
           f'off=({off_a},{off_b}) bld=({bld_a},{bld_b})')
+
+
+    # 11. ImageSensorIMX571ControlService::GetSyncSignal(GR4_mode = 5) -> 0x1f (factory 2x2 37.53 fps TG timing)
+    sync_5 = bld.call(a['get_sync_signal_fn'], regs={UC_ARM_REG_R0: SCRATCH, UC_ARM_REG_R1: 5})
+    sync_others = {m: bld.call(a['get_sync_signal_fn'], regs={UC_ARM_REG_R0: SCRATCH, UC_ARM_REG_R1: m}) for m in (0, 6, 10, 11)}
+    sync_off = {m: off.call(a['get_sync_signal_fn'], regs={UC_ARM_REG_R0: SCRATCH, UC_ARM_REG_R1: m}) for m in (0, 6, 10, 11)}
+    check('GetSyncSignal(GR4_mode=5) -> 0x1f (2x2 37.53 fps) without altering modes 0/6/10/11',
+          sync_5 == 0x1f and sync_others == sync_off,
+          f'bld(5)={sync_5:#x} others={ {k: hex(v) for k, v in sync_others.items()} }')
 
     print(f'ALL GR IV {release} CHECKS PASSED!\n')
 

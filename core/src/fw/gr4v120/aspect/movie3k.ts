@@ -66,6 +66,10 @@ const IMX_JT2_5 = byRelease({ '1.20': 0x5397b6c8, '1.21': 0x5397cc90 });
 const IMX_JT2_5_ORIG = byRelease({ '1.20': 0x5397c658, '1.21': 0x5397dc20 });
 const IMX_REG0001_SET = byRelease({ '1.20': 0x5397c5bc, '1.21': 0x5397db84 });
 
+const SYNC_SIG_JT5 = byRelease({ '1.20': 0x539738c0, '1.21': 0x53974e88 });
+const SYNC_SIG_ORIG = byRelease({ '1.20': 0x53973990, '1.21': 0x53974f58 });
+const SYNC_SIG_RET = byRelease({ '1.20': 0x53973900, '1.21': 0x53974ec8 });
+
 const CIS_MODE5 = byRelease({ '1.20': 0x5388373c, '1.21': 0x538843e4 });
 const CIS_HCROP1 = byRelease({ '1.20': 0x53883758, '1.21': 0x53884400 });
 const CIS_HCROP2 = byRelease({ '1.20': 0x53883760, '1.21': 0x53884408 });
@@ -134,6 +138,15 @@ export function installMovie3k(patch: Patch): void {
     branchWord(at + 4, IMX_REG0001_SET),
   ], 16);
   patchWord(patch, IMX_JT2_5, IMX_JT2_5_ORIG, jt2Stub, '3K 2x2: IMX571 jt2[5] -> reg 0x0001 = 5 (2x2 readout)');
+
+  // P3b: ImageSensorIMX571ControlService::GetSyncSignal(GR4_mode = 5) -> SyncSignalId 0x1f
+  // Factory GR IV SyncSignalDriver table already has Readout mode 5 at 0x1f (XHS=680, VMAX=2116, 37.53 fps).
+  // Without this, GR4_mode 5 hits the unimplemented assert stub and falls back to 0x00 (26MP 1x1 still timing).
+  const syncSigStub = patch.append((at) => [
+    0xe3a0001f, // mov r0, #0x1f
+    branchWord(at + 4, SYNC_SIG_RET),
+  ], 16);
+  patchWord(patch, SYNC_SIG_JT5, SYNC_SIG_ORIG, syncSigStub, '3K 2x2: GetSyncSignal(5) -> SyncSignalId 0x1f (37.53 fps)');
 
   // P4: UpdateCisMode 4K branch (r7 = 0x0b)
   patchWord(patch, CIS_MODE5, 0xe3a02006, 0xe3a02005, '3K 2x2: UpdateCisMode select GR4_mode 5');
