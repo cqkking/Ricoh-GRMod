@@ -160,18 +160,18 @@ export function installMovie3k(patch: Patch): void {
   // P5: ImageMapParameterSettingLiveViewKb636 Map 0x12 (3136x1760 total, 3104x1744 active, tile_w=1536, Win0=187)
   patchWord(patch, MAP12_ACT_H, 0xe3008a18, 0xe30086d0, '3K 2x2: Map 0x12 active H = 1744');
   patchWord(patch, MAP12_TOT_W, 0xe3a0cd4a, 0xe300cc40, '3K 2x2: Map 0x12 total W = 3136');
-  patchWord(patch, MAP12_ACT_W, 0xe301c1f0, 0xe300cc20, '3K 2x2: Map 0x12 active W = 3104');
+  patchWord(patch, MAP12_ACT_W, 0xe301c1f0, 0xe300cc00, '3K 2x2: Map 0x12 active W = 3072');
   patchWord(patch, MAP12_HSTART, 0xe3a0ce32, 0xe3a0c000, '3K 2x2: Map 0x12 H_start = 0');
   patchWord(patch, MAP12_TOT_W2, 0xe3a01d4a, 0xe3001c40, '3K 2x2: Map 0x12 total W2 = 3136');
   patchWord(patch, MAP12_VSTART, 0xe3a0cfc7, 0xe3a0c0a2, '3K 2x2: Map 0x12 V_start = 162');
   patchWord(patch, MAP12_WIN0, 0xe300c335, 0xe300c0bb, '3K 2x2: Map 0x12 Win0 = 187');
   patchWord(patch, MAP12_TOT_H, 0xe3a0cea2, 0xe300c6e0, '3K 2x2: Map 0x12 total H = 1760');
   const tileStub = patch.append((at) => [
-    0xe3005610, // movw r5, #0x610 (tile_w = 1552 = active_W / 2, 16-px aligned)
+    0xe3005600, // movw r5, #0x600 (DmaSizeH = 1536 = 24*64, 256-byte DMA aligned, 48+3072=3120<=3122)
     0xe18450b1, // strh r5, [r4, r1]
     branchWord(at + 8, MAP12_TILE_STRH + 4),
   ], 16);
-  patchWord(patch, MAP12_TILE_STRH, 0xe18450b1, branchWord(MAP12_TILE_STRH, tileStub), '3K 2x2: Map 0x12 Dual-Tile width = 1552');
+  patchWord(patch, MAP12_TILE_STRH, 0xe18450b1, branchWord(MAP12_TILE_STRH, tileStub), '3K 2x2: Map 0x12 Dual-Tile DmaSizeH = 1536');
 
   // P5b: LiveView Map 0x12 SLVS-EC receiver bit depth: 10-bit (#1) -> 12-bit (#4) to match Readout mode 5
   patchWord(patch, MAP12_SLVSEC_BITS, 0xe3a01001, 0xe3a01004, '3K 2x2: Map 0x12 SLVS-EC receiver 12-bit (mov r1, #4)');
@@ -179,9 +179,9 @@ export function installMovie3k(patch: Patch): void {
   // P5c: LiveView Map 0x12 SRO Dual-Tile split geometry (+0xdb8/+0xdca) for active_W = 3104 (half = 1552, overlap = 64)
   // Official 4K (4592): Tile0=[0, 2360, 0, 64], Tile1=[2232, 2360, 64, 0] (2232 + 2360 = 4592).
   // 3K (3104):          Tile0=[0, 1616, 0, 64], Tile1=[1488, 1616, 64, 0] (1488 + 1616 = 3104).
-  patchWord(patch, MAP12_SRO_T1_START, 0xe300e8b8, 0xe300e5d0, '3K 2x2: Map 0x12 SRO Tile 1 start_x = 1488 (0x5d0)');
-  patchWord(patch, MAP12_SRO_T0_WIDTH, 0xe3005938, 0xe3005650, '3K 2x2: Map 0x12 SRO Tile 0 width = 1616 (0x650)');
-  patchWord(patch, MAP12_SRO_T1_WIDTH, 0xe300e938, 0xe300e650, '3K 2x2: Map 0x12 SRO Tile 1 width = 1616 (0x650)');
+  patchWord(patch, MAP12_SRO_T1_START, 0xe300e8b8, 0xe300e5c0, '3K 2x2: Map 0x12 SRO Tile 1 start_x = 1472 (0x5c0)');
+  patchWord(patch, MAP12_SRO_T0_WIDTH, 0xe3005938, 0xe3005640, '3K 2x2: Map 0x12 SRO Tile 0 width = 1600 (0x640)');
+  patchWord(patch, MAP12_SRO_T1_WIDTH, 0xe300e938, 0xe300e640, '3K 2x2: Map 0x12 SRO Tile 1 width = 1600 (0x640)');
 
   // P6: GetPixelPitchSizeH/V Map 0x12 only -> 2x2
   const pitchHStub = patch.append((at) => [

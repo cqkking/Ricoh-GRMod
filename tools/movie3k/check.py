@@ -186,7 +186,7 @@ def run_suite(release: str, off_path: str, bld_path: str):
     bld.call(a['map12_tile_strh'] - 4, a['map12_tile_strh'] + 4, regs={UC_ARM_REG_R4: r4_buf, UC_ARM_REG_R5: 0x999})
     tile_w = struct.unpack('<H', bld.uc.mem_read(r4_buf + 0x734, 2))[0]
     pc_tile = bld.uc.reg_read(UC_ARM_REG_PC)
-    check('Map 0x12 tileStub writes tile_w=1552 and returns cleanly', tile_w == 1552 and pc_tile == a['map12_tile_strh'] + 4 and tile_w * 2 <= 3104, f'tile_w={tile_w} pc={pc_tile:#x}')
+    check('Map 0x12 tileStub writes tile_w=1536 and returns cleanly', tile_w == 1536 and pc_tile == a['map12_tile_strh'] + 4 and tile_w * 2 <= 3104, f'tile_w={tile_w} pc={pc_tile:#x}')
 
     # 5. Step B Slot 3 & Codec Getters (slot 3 = 3K, slots 0/1/2/4 untouched)
     getters = [
@@ -303,10 +303,10 @@ def run_suite(release: str, off_path: str, bld_path: str):
 
     off_t0, off_t1 = run_map_init_tiles(off)
     bld_t0, bld_t1 = run_map_init_tiles(bld)
-    check('Map 0x12 SRO Dual-Tile split: 4K (2360/2232) -> 3K (1616/1488, 1488+1616==3104)',
+    check('Map 0x12 SRO Dual-Tile split: 4K (2360/2232) -> 3K (1600/1472, 1472+1600==3072)',
           off_t0 == (0, 2360, 0, 64) and off_t1 == (2232, 2360, 64, 0)
-          and bld_t0 == (0, 1616, 0, 64) and bld_t1 == (1488, 1616, 64, 0)
-          and bld_t1[0] + bld_t1[1] == 3104,
+          and bld_t0 == (0, 1600, 0, 64) and bld_t1 == (1472, 1600, 64, 0)
+          and bld_t1[0] + bld_t1[1] == 3072,
           f'off=({off_t0},{off_t1}) bld=({bld_t0},{bld_t1})')
 
     print(f'ALL GR IV {release} CHECKS PASSED!\n')
