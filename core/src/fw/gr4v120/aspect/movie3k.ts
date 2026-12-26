@@ -160,9 +160,13 @@ export function installMovie3k(patch: Patch): void {
   patchWord(patch, SYNC_SIG_JT5, SYNC_SIG_ORIG, syncSigStub, '3K 2x2: GetSyncSignal(5) -> SyncSignalId 0x1f (37.53 fps)');
 
   // P4: UpdateCisMode 4K branch (r7 = 0x0b)
+  // Reuse the two disabled H-crop store slots to double WINWD ([r4,#0x1e]) from 1760 to 3520 (0xdc0):
+  // IMX571BQR WINWD (regs 0x000a..0x000b) is in 1x1 raw sensor lines, so 2x2 readout needs 3520 raw
+  // lines to output 1760 lines (matching Sony imx571_table.c 16:9 WINWD=3520). [r4,#0x20] and [r4,#0x24]
+  // are already zeroed earlier in UpdateCisMode, and tst r2,#0xf between the two slots is undisturbed.
   patchWord(patch, CIS_MODE5, 0xe3a02006, 0xe3a02005, '3K 2x2: UpdateCisMode select GR4_mode 5');
-  patchWord(patch, CIS_HCROP1, 0xe5c43020, 0xe1a00000, '3K 2x2: UpdateCisMode disable H-crop [r4,#0x20]');
-  patchWord(patch, CIS_HCROP2, 0xe5c43024, 0xe1a00000, '3K 2x2: UpdateCisMode disable H-crop [r4,#0x24]');
+  patchWord(patch, CIS_HCROP1, 0xe5c43020, 0xe3003dc0, '3K 2x2: UpdateCisMode disable H-crop1 & load WINWD = 3520 (0xdc0)');
+  patchWord(patch, CIS_HCROP2, 0xe5c43024, 0xe1c431be, '3K 2x2: UpdateCisMode disable H-crop2 & store WINWD [r4,#0x1e] = 3520');
   patchWord(patch, CIS_MASK12, 0xe3032ff0, 0xe3032ffc, '3K 2x2: UpdateCisMode 12-bit mask 0x3ffc');
 
   // P5: ImageMapParameterSettingLiveViewKb636 Map 0x12 (3136x1760 total, 3072x1744 active, tile_w=1536, OX=24, Win0=349, pitchV=2, fullH=3136)

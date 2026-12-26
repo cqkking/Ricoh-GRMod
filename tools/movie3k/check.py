@@ -151,12 +151,13 @@ def run_suite(release: str, off_path: str, bld_path: str):
         check(f'GetPixelPitchSize{axis} other maps 0x00..0x13 unchanged', len(diffs) == 0, f'diffs={diffs}')
 
     # 2. UpdateCisMode 4K branch (r7 = 0x0b)
-    for tag, emu, exp_mode, exp_hc, exp_mask in [
-        ('official', off, 6, 1, 0x3ff0),
-        ('built 3K', bld, 5, 0, 0x3ffc),
+    for tag, emu, exp_mode, exp_hc, exp_mask, exp_winwd in [
+        ('official', off, 6, 1, 0x3ff0, 1760),
+        ('built 3K', bld, 5, 0, 0x3ffc, 3520),
     ]:
         r4, r5, r6 = SCRATCH, SCRATCH + 0x1000, SCRATCH + 0x3000
         emu.uc.mem_write(r4, b'\x00' * 0x40)
+        emu.uc.mem_write(r4 + 0x1e, struct.pack('<H', 1760))  # preloaded from Table C[13]
         emu.uc.mem_write(r5 + 0x990, b'\x00' * 8)
         emu.uc.mem_write(r6, b'\x00' * 0x20)
         emu.uc.mem_write(r6 + 0x0c, struct.pack('<H', 1))  # bit 0 set -> enter crop block
@@ -164,13 +165,14 @@ def run_suite(release: str, off_path: str, bld_path: str):
         emu.call(a['cis_branch'], a['cis_branch_end'], regs={UC_ARM_REG_R4: r4, UC_ARM_REG_R5: r5, UC_ARM_REG_R6: r6})
         mode = emu.uc.mem_read(r4, 1)[0]
         vcrop = emu.uc.mem_read(r4 + 0x1b, 1)[0]
+        winwd = struct.unpack('<H', emu.uc.mem_read(r4 + 0x1e, 2))[0]
         hcrop1 = emu.uc.mem_read(r4 + 0x20, 1)[0]
         hcrop2 = emu.uc.mem_read(r4 + 0x24, 1)[0]
         mask = struct.unpack('<H', emu.uc.mem_read(r5 + 0x990, 2))[0]
         check(
             f'UpdateCisMode ({tag})',
-            mode == exp_mode and vcrop == 1 and hcrop1 == exp_hc and hcrop2 == exp_hc and mask == exp_mask,
-            f'mode={mode} vcrop={vcrop} hcrop=({hcrop1},{hcrop2}) mask={mask:#x}',
+            mode == exp_mode and vcrop == 1 and winwd == exp_winwd and hcrop1 == exp_hc and hcrop2 == exp_hc and mask == exp_mask,
+            f'mode={mode} vcrop={vcrop} winwd={winwd} hcrop=({hcrop1},{hcrop2}) mask={mask:#x}',
         )
 
     # 3. IMX571Driver::SetMode jt1[5] -> M0A/M0B & jt2[5] stub -> reg 0x0001 = 5
