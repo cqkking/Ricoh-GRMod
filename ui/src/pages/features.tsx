@@ -5,7 +5,7 @@ import { FirmwareHero } from '../firmware';
 import { t } from '../i18n';
 import {
   useStore, loadFirmwareFile, gridOffered, hlgPhotoOffered, hlgPhotoOn, setSoft, setDateStamp, setMonoUnlock, setFlashPlus, flashPlusOn, setAdjSlots, adjSlotsOf, setHdr, setHlgPhoto, setExposurePreview, setFilmGrain,
-  setShadowLearn, setBattery, setHandheldNight, setSubjectAf, setLockProtect, setTheme, setAfDistance, setVideoPlus, videoPlusOk, videoPlusOn, setDimLightAf, setMovieExposure, setAwbLearn, setWbPerLook, setCustomsFirst, setLookMenu, setConstantLight, setSensorShift, setDistanceFeet, setBrightAuto, setCustomGrid,
+  setShadowLearn, setBattery, setHandheldNight, setSubjectAf, setDspModernAf, setLockProtect, setTheme, setAfDistance, setVideoPlus, videoPlusOk, videoPlusOn, setDimLightAf, setMovieExposure, setAwbLearn, setWbPerLook, setCustomsFirst, setLookMenu, setConstantLight, setSensorShift, setDistanceFeet, setBrightAuto, setCustomGrid,
 } from '../store';
 import { isFirmware } from './files';
 import { GridDetail, GridThumb, closeGrid, openGrid, useGridArrival } from './grid';
@@ -92,6 +92,8 @@ function ExtrasList() {
   const batteryOk = useStore((s) => !!s.info?.features.batteryPercent);
   const saf = useStore((s) => s.subjectAf);
   const safOk = useStore((s) => !!s.info?.features.subjectAf);
+  const dmaf = useStore((s) => s.dspModernAf);
+  const dmafOk = useStore((s) => !!s.info?.features.dspModernAf);
   const lockP = useStore((s) => s.lockProtect);
   const lockOk = useStore((s) => !!s.info?.features.lockProtect);
   const afDist = useStore((s) => s.afDistance);
@@ -142,6 +144,7 @@ function ExtrasList() {
           options={[{ value: 'camera', label: t('grainCamera') }, { value: 'mod', label: t('grainMod') }]} />
       )}
       {safOk && <FeatureCapsule icon={Ico.subject} title={t('navSubjectAf')} sub={t('subjectAfSub')} on={saf} onChange={setSubjectAf} tour="ex-f-saf" />}
+      {dmafOk && <FeatureCapsule icon={Ico.af} title={t('navDspModernAf')} sub={t('dspModernAfSub')} on={dmaf} onChange={setDspModernAf} tour="ex-f-dmaf" />}
       {afDistOk && <FeatureCapsule icon={Ico.afDist} title={t('navAfDistance')} sub={t('afDistanceSub')} on={afDist} onChange={setAfDistance} tour="ex-f-afdist" />}
       {nightOk && <FeatureCapsule icon={Ico.night} title={t('navNight')} sub={t('nightSub')} on={night} onChange={setHandheldNight} tour="ex-f-night" />}
       {vplusOk && <FeatureCapsule icon={Ico.movie} title={t('navVideoPlus')} sub={t('videoPlusSub')} on={vplus} onChange={setVideoPlus} tour="ex-f-vplus" />}
