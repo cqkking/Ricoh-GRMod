@@ -26,7 +26,7 @@
 
 #define V121_ORIENT_GUARD     0x5537b2a0u
 #define V121_ORIENT_SVC_PTR   0x5537b2a8u
-#define V121_ORIENT_LIVE_OFF  0x7dau
+#define V121_ORIENT_LIVE_OFF  0xd8u   /* GetCameraOrientation (0x5377be40->0x53782538): 0=U 1=L 2=D 3=R 4=TU 5=TD */
 
 /* ---- Zero-collision DSP shared DRAM layout (proven on GR IV hardware) ---- */
 #define DSP_BOOT_ADDR         0x52100000u
@@ -70,6 +70,7 @@ struct dsp_runtime_status {
   uint32_t last_other;
   uint32_t last_local_cnt;
   uint32_t last_cycles;
+  uint32_t last_orient_diag;
 };
 
 static const uint8_t K3_DESC[728] = {
@@ -169,14 +170,15 @@ static void dsp_copy_bytes(uintptr_t dst, const uint8_t *src, uint32_t n) {
 static uint32_t read_live_orient(volatile struct dsp_runtime_status *st) {
   uint32_t o = st->last_orient;
   if (o > 3u) o = 0u;
-  if (!(rd32(V121_ORIENT_GUARD) & 1u)) return o;
+  if (!(rd32(V121_ORIENT_GUARD) & 1u)) { st->last_orient_diag = 0xf1u; return o; }
   uintptr_t svc = rd32(V121_ORIENT_SVC_PTR);
-  if (!ddr_ok(svc)) return o;
+  if (!ddr_ok(svc)) { st->last_orient_diag = 0xf2u; return o; }
   uintptr_t obj = rd32(svc + 0x518u);
-  if (!ddr_ok(obj)) return o;
+  if (!ddr_ok(obj)) { st->last_orient_diag = 0xf3u; return o; }
   uintptr_t buf = rd32(obj);
-  if (!ddr_ok(buf)) return o;
+  if (!ddr_ok(buf)) { st->last_orient_diag = 0xf4u; return o; }
   uint32_t raw = rd8(buf + V121_ORIENT_LIVE_OFF);
+  st->last_orient_diag = raw;
   if (raw <= 3u) {
     o = raw;
     st->last_orient = o;
@@ -285,6 +287,7 @@ static int run_dsp_inference(volatile struct dsp_runtime_status *st) {
         lret = ((fn_load_dsp_t)V121_LOAD_DSP)(svc, (uint32_t)'I', 0u, 0u);
       }
       if (lret != 1u && !(rd32(svc + 4u) & 2u)) {
+        st->loaded = 0u;
         st->last_err = 2u;
         return -1;
       }
@@ -299,6 +302,7 @@ static int run_dsp_inference(volatile struct dsp_runtime_status *st) {
   /* Per-inference K-3 III lifecycle: Start -> Send(4) -> 0x1f/Poll -> Wait -> Stop(100) */
   ((fn_start_dsp_t)V121_START_DSP)(svc, DSP_BOOT_ADDR, 0u);
   if (!(rd32(svc + 4u) & 4u)) {
+    st->loaded = 0u;
     st->last_err = 3u;
     return -1;
   }
@@ -323,8 +327,10 @@ static int run_dsp_inference(volatile struct dsp_runtime_status *st) {
     return -1;
   }
 
-  /* Bounded poll: service 0x1f cache flush requests and watch [svc+0x54] reply slots */
-  uint32_t t0 = cyc(), iters = 0u;
+  /* Bounded poll: service 0x1f cache flush requests and watch [svc+0x54] reply slots.
+   * Use incremental PMCCNTR delta ignoring cross-core jumps (>= 16M cycles) so SMP
+   * task migration never causes a false immediate timeout. */
+  uint32_t prev_c = cyc(), elapsed = 0u, iters = 0u;
   int ready = 0;
   while (iters < DSP_POLL_MAX_ITERS) {
     uint32_t flg = 0u;
@@ -355,12 +361,16 @@ static int run_dsp_inference(volatile struct dsp_runtime_status *st) {
     }
 
     iters++;
-    uint32_t dt = cyc() - t0;
-    if (dt > DSP_POLL_MAX_CYCLES) break;
+    uint32_t now_c = cyc();
+    uint32_t step = now_c - prev_c;
+    prev_c = now_c;
+    if (step < 0x01000000u) elapsed += step;
+    if (elapsed > DSP_POLL_MAX_CYCLES) break;
   }
 
   if (!ready) {
     ((fn_stop_dsp_t)V121_STOP_DSP)(svc, 100u);
+    st->last_cycles = elapsed;
     st->last_err = 5u;
     return -1;
   }
@@ -368,13 +378,14 @@ static int run_dsp_inference(volatile struct dsp_runtime_status *st) {
   uint32_t wret = ((fn_wait_msg_t)V121_WAIT_MSG)(svc, seq, 0u, RESP_BUF_VA);
   ((fn_stop_dsp_t)V121_STOP_DSP)(svc, 100u);
   if (wret != 0u) {
+    st->last_cycles = elapsed;
     st->last_err = 6u;
     return -1;
   }
 
   ((fn_cache_t)V121_INVAL_DCACHE)(cm, HEATMAP_OUT_VA, HEATMAP_LEN);
   dmb();
-  st->last_cycles = cyc() - t0;
+  st->last_cycles = elapsed;
   return 0;
 }
 
@@ -526,10 +537,13 @@ static int scan_heatmap_k3(uint32_t orient, uint32_t luma_var,
 }
 
 
-/* Snapshot active 56x38 RGB + exact Q10 int16 heatmap to DSP_DUMP_VA (19,184 B)
- * for MakerNote tag 0xc7a4 offline replay & threshold tuning. */
+/* Compact GRDSPDMP v2 (5,884 B) for JPEG MakerNote tag 0xc7a4 (~7.3 KB free budget):
+ *   [0..31]     32 B header (magic "GRDSPDMP", ver=2, orient, runs, cycles, err, tier,
+ *               best1_other, best2_other, local_cnt, luma_var)
+ *   [32..4287]  56x38x2 B uint8 exact clamped softmax_other(Ch1_head, Ch2_body) (0..255)
+ *   [4288..5883] 28x19x3 B uint8 2x2 box-averaged RGB888 preview of TENSOR_IN_VA. */
 static void save_dsp_dump(uint32_t orient, uint32_t luma_var,
-                          volatile struct dsp_runtime_status *st) {
+                          volatile struct dsp_runtime_status *st, int has_hm) {
   volatile uint8_t *dst = (volatile uint8_t *)DSP_DUMP_VA;
   const volatile uint8_t *pr = (const volatile uint8_t *)(TENSOR_IN_VA + 0x0000u);
   const volatile uint8_t *pg = (const volatile uint8_t *)(TENSOR_IN_VA + 0x0e00u);
@@ -541,15 +555,9 @@ static void save_dsp_dump(uint32_t orient, uint32_t luma_var,
   /* Clear magic first so concurrent readers never see a half-written dump */
   wr32(DSP_DUMP_VA + 0u, 0u);
   wr32(DSP_DUMP_VA + 4u, 0u);
-  wr32(DSP_DUMP_VA + 8u, 1u | ((orient & 0xffffu) << 16));
-  wr32(DSP_DUMP_VA + 12u, st->runs);
-  wr32(DSP_DUMP_VA + 16u, st->last_cycles);
-  wr32(DSP_DUMP_VA + 20u, (st->last_err & 0xffffu) | ((st->last_tier & 0xffffu) << 16));
-  wr32(DSP_DUMP_VA + 24u, (st->last_other & 0xffffu) | ((st->last_local_cnt & 0xffffu) << 16));
-  wr32(DSP_DUMP_VA + 28u, luma_var);
 
-  volatile uint8_t *rgb_out = dst + 32u;
-  volatile int16_t *hm_out = (volatile int16_t *)(dst + 32u + 56u * LB_ACTIVE_H * 3u);
+  volatile uint8_t *hm_out = dst + 32u;
+  uint32_t raw_b1 = 512u, raw_b2 = 512u;
   uint32_t ar, sc, p = 0u;
   for (ar = 0u; ar < LB_ACTIVE_H; ar++) {
     uint32_t sr = LB_ROW_MIN + ar;
@@ -560,15 +568,58 @@ static void save_dsp_dump(uint32_t orient, uint32_t luma_var,
       else if (orient == 2u) { tr = 55u - sr; tc = 55u - sc; }
       else                   { tr = sc;       tc = 55u - sr; }
       idx = (tr << 6) + tc;
-      rgb_out[p * 3u + 0u] = pr[idx];
-      rgb_out[p * 3u + 1u] = pg[idx];
-      rgb_out[p * 3u + 2u] = pb[idx];
-      hm_out[p * 3u + 0u] = hm0[idx];
-      hm_out[p * 3u + 1u] = hm1[idx];
-      hm_out[p * 3u + 2u] = hm2[idx];
+      if (has_hm) {
+        int32_t v0 = hm0[idx], v1 = hm1[idx], v2 = hm2[idx];
+        uint32_t o1 = softmax_other(v1, v0, v2);
+        uint32_t o2 = softmax_other(v2, v0, v1);
+        if (o1 < raw_b1) raw_b1 = o1;
+        if (o2 < raw_b2) raw_b2 = o2;
+        hm_out[p * 2u + 0u] = (o1 >= 255u) ? 255u : (uint8_t)o1;
+        hm_out[p * 2u + 1u] = (o2 >= 255u) ? 255u : (uint8_t)o2;
+      } else {
+        hm_out[p * 2u + 0u] = 255u;
+        hm_out[p * 2u + 1u] = 255u;
+      }
       p++;
     }
   }
+
+  /* 28x19x3 RGB888 2x2 box-averaged preview of active letterbox */
+  volatile uint8_t *rgb_out = dst + 32u + 56u * LB_ACTIVE_H * 2u;
+  uint32_t q = 0u;
+  for (ar = 0u; ar < LB_ACTIVE_H; ar += 2u) {
+    for (sc = 0u; sc < 56u; sc += 2u) {
+      uint32_t sum_r = 2u, sum_g = 2u, sum_b = 2u, dr, dc;
+      for (dr = 0u; dr < 2u; dr++) {
+        uint32_t sr = LB_ROW_MIN + ar + dr;
+        for (dc = 0u; dc < 2u; dc++) {
+          uint32_t scc = sc + dc;
+          uint32_t tr, tc, idx;
+          if (orient == 0u)      { tr = sr;        tc = scc; }
+          else if (orient == 1u) { tr = 55u - scc; tc = sr; }
+          else if (orient == 2u) { tr = 55u - sr;  tc = 55u - scc; }
+          else                   { tr = scc;       tc = 55u - sr; }
+          idx = (tr << 6) + tc;
+          sum_r += pr[idx];
+          sum_g += pg[idx];
+          sum_b += pb[idx];
+        }
+      }
+      rgb_out[q * 3u + 0u] = (uint8_t)(sum_r >> 2);
+      rgb_out[q * 3u + 1u] = (uint8_t)(sum_g >> 2);
+      rgb_out[q * 3u + 2u] = (uint8_t)(sum_b >> 2);
+      q++;
+    }
+  }
+
+  uint32_t lv16 = (luma_var > 65535u) ? 65535u : luma_var;
+  uint32_t orient_word = (orient & 0xffu) | ((st->last_orient_diag & 0xffu) << 8);
+  wr32(DSP_DUMP_VA + 8u,  2u | (orient_word << 16));
+  wr32(DSP_DUMP_VA + 12u, st->runs);
+  wr32(DSP_DUMP_VA + 16u, st->last_cycles);
+  wr32(DSP_DUMP_VA + 20u, (st->last_err & 0xffffu) | ((st->last_tier & 0xffffu) << 16));
+  wr32(DSP_DUMP_VA + 24u, (raw_b1 & 0xffffu) | ((raw_b2 & 0xffffu) << 16));
+  wr32(DSP_DUMP_VA + 28u, (st->last_local_cnt & 0xffffu) | ((lv16 & 0xffffu) << 16));
   dmb();
   /* Publish magic "GRDSPDMP" last */
   dst[0] = 'G'; dst[1] = 'R'; dst[2] = 'D'; dst[3] = 'S';
@@ -614,14 +665,21 @@ int subj_run(const uint8_t *rgb, const uint8_t *model, uint32_t model_bytes,
   uint32_t luma_var = prepare_tensor_and_luma_var(rgb, orient);
   if (luma_var < 4u) {
     st->last_err = 7u;
+    st->last_tier = 0u;
+    st->last_local_cnt = 0u;
+    st->last_cycles = 0u;
+    save_dsp_dump(orient, luma_var, st, 0);
     return SUBJ_BLANK;
   }
 
   if (run_dsp_inference(st) != 0) {
+    st->last_tier = 0u;
+    st->last_local_cnt = 0u;
+    save_dsp_dump(orient, luma_var, st, 0);
     return SUBJ_BLANK;
   }
 
   int rc = scan_heatmap_k3(orient, luma_var, st, out);
-  save_dsp_dump(orient, luma_var, st);
+  save_dsp_dump(orient, luma_var, st, 1);
   return rc;
 }

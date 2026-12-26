@@ -36,7 +36,7 @@ V121_FLUSH_DCACHE   = 0x53918dc4
 
 V121_ORIENT_GUARD   = 0x5537b2a0
 V121_ORIENT_SVC_PTR = 0x5537b2a8
-V121_ORIENT_LIVE_OFF = 0x7da
+V121_ORIENT_LIVE_OFF = 0xd8
 
 # DSP shared DRAM layout
 DSP_BOOT_ADDR   = 0x52100000
@@ -503,7 +503,25 @@ def main():
     assert ('StopDsp', 100) in h.log, 'StopDsp(100) must still be called on timeout'
     print('[PASS] Test 7: Graceful fallback on LoadDsp failure and DSP timeout verified')
 
-    print('\nALL 7 UNICORN END-TO-END TESTS PASSED!')
+    # Test 8: Compact GRDSPDMP v2 (5,884 B, fits JPEG 0x7800 MakerNote) bit-exact roundtrip
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'metadata'))
+    import read_dsp_dump as rdd
+    h.reset_mock_state()
+    h.svc_created = True
+    h.set_orientation(0)
+    h.synthetic_heatmap = make_synthetic_heatmap([(1, 40, 20, 4000), (2, 12, 34, 4000)])
+    rc, res = h.run_subj(rgb)
+    assert rc == SUBJ_OK
+    blob = bytes(h.mu.mem_read(0x52c10000, rdd.V2_DUMP_BYTES))
+    parsed = rdd.parse_dump(blob)
+    replayed = rdd.replay_k3_scan(parsed['o1'], parsed['o2'])
+    assert parsed['version'] == 2 and len(blob) == 5884
+    assert replayed['detected'] is True and replayed['tier'] == 1
+    assert replayed['score'] == res['best_score']
+    assert replayed['box_q16'] == [res['x0_q16'], res['y0_q16'], res['x1_q16'], res['y1_q16']]
+    print(f"[PASS] Test 8: GRDSPDMP v2 ({len(blob)} B) bit-exact C<->Python roundtrip verified (best1_raw={parsed['best1_other_raw']}, best2_raw={parsed['best2_other_raw']})")
+
+    print('\nALL 8 UNICORN END-TO-END TESTS PASSED!')
 
 
 if __name__ == '__main__':

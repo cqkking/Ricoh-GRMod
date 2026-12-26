@@ -321,11 +321,12 @@ static void half_press(struct pl_state*s,const struct s1_module_ctx*k,const uint
    t1=cyc();st()->t_model=t1-t0;}
   st()->model_last=status;
   if(status!=SUBJ_OK){
-   /* no answer from the network: the middle 2x2 cells of its 12x8 grid, marked as cell 255 */
-   result.x0_q16=5u*5461u;result.x1_q16=7u*5461u;result.y0_q16=3u*8192u;result.y1_q16=5u*8192u;
-   result.best_score=0;result.second_score=0;result.best_index=255u;result.luma_variance=0;
-  }
-  {
+   /* no answer from the network: leave box withdrawn so stock Auto-area AF chooses normally */
+   st()->box[0]=0;st()->box[1]=0;st()->box[2]=0;st()->box[3]=0;
+   st()->score=0;st()->presence=0;st()->gated=255u;st()->texture=0;
+   for(i=0;i<4u;i++)st()->roi[i]=0;
+   bump(&st()->model_fail);
+  }else{
    box.left=result.x0_q16;box.top=result.y0_q16;box.right=result.x1_q16;box.bottom=result.y1_q16;
    st()->box[0]=box.left;st()->box[1]=box.top;st()->box[2]=box.right;st()->box[3]=box.bottom;
    /* record: best and runner-up score (1/256 of a logit), chosen cell, luma variance */
@@ -333,7 +334,7 @@ static void half_press(struct pl_state*s,const struct s1_module_ctx*k,const uint
    if(aft_map_bbox(&s->work_view,&box,&subject)){
     s->box_seq++;barrier();copy(&s->box,&subject,sizeof(subject));s->box_tick=s->tick?s->tick:1u;s->box_seq++;barrier();
     for(i=0;i<4u;i++)st()->roi[i]=((const uint32_t*)&subject.face)[i];
-    st()->box_tick=s->box_tick;bump(status==SUBJ_OK?&st()->model_ok:&st()->model_fail);
+    st()->box_tick=s->box_tick;bump(&st()->model_ok);
    }else{gate=GATE_MAP;bump(&st()->model_fail);}
   }
  }
