@@ -448,6 +448,7 @@ def main():
     print(f'[PASS] Test 3: Full DSP lifecycle, 0x1f flush, RGB letterbox & Ch1 head priority verified (cx={cx_norm:.3f}, cy={cy_norm:.3f}, score={res["best_score"]})')
 
     # Test 4: Ch2 Body fallback when no Ch1 head is present
+    h.mu.mem_write(0x52c00600, b'\x00' * 16)
     h.reset_mock_state()
     h.svc_created = True
     h.synthetic_heatmap = make_synthetic_heatmap([(2, 12, 34, 4200)])
@@ -463,6 +464,7 @@ def main():
     # Place peak at DSP (col=44, row=16) under each orientation and verify distinct inverse-mapped centers
     centers = {}
     for orient in (0, 1, 2, 3):
+        h.mu.mem_write(0x52c00600, b'\x00' * 16)
         h.reset_mock_state()
         h.svc_created = True
         h.set_orientation(orient)
@@ -481,6 +483,7 @@ def main():
     print(f'[PASS] Test 5: 4-way gravity orientation verified: {centers}')
 
     # Test 6: Empty scene (no peak above threshold) returns SUBJ_BLANK
+    h.mu.mem_write(0x52c00600, b'\x00' * 16)
     h.reset_mock_state()
     h.svc_created = True
     h.synthetic_heatmap = make_synthetic_heatmap([])
