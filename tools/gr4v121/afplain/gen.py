@@ -18,7 +18,7 @@ ROOT = HERE.parents[2]
 SRC = HERE / 'runtime'
 OUT = ROOT / 'core' / 'src' / 'fw' / 'gr4v121' / 'aspect' / 'subjectaf-code.ts'
 BACKEND_NAMES = {
-    'dsp': ['runtime', 's1_model', 'dsp_subject_net', 'compiler_support', 'diag_attach'],
+    'dsp': ['runtime', 's1_model', 'dsp_subject_net', 'ai_state_bus', 'ai_tracker', 'compiler_support', 'diag_attach'],
     'arm': ['runtime', 's1_model', 'subject_net', 'compiler_support', 'diag_attach'],
 }
 FLAGS = ['-target', 'arm-freestanding-eabi', '-mcpu=cortex_a7', '-marm', '-mfloat-abi=soft', '-O2', '-ffreestanding', '-fno-builtin',

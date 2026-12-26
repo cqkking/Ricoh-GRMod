@@ -9,6 +9,8 @@
  * Strict PIC (-fropi -frwpi), freestanding, soft-float, zero VFP, zero division.
  */
 #include "subject_net.h"
+#include "ai_state_bus.h"
+#include "ai_tracker.h"
 
 /* ---- GR IV v1.21 verified RTOS addresses --------------------------------- */
 #define V121_CREATE_DSP_SVC   0x5398eec4u
@@ -40,6 +42,8 @@
 #define RESP_BUF_VA           0x52c00040u
 #define DSP_STATUS_VA         0x52c00100u
 #define DSP_DESC_VA           0x52c00200u
+#define AI_BUS_VA             0x52c00600u
+#define AI_TRACKER_VA         0x52c00800u
 #define DSP_DUMP_VA           0x52c10000u
 
 #define DSP_STATUS_MAGIC      0x44535032u /* "DSP2" */
@@ -746,7 +750,54 @@ int subj_run(const uint8_t *rgb, const uint8_t *model, uint32_t model_bytes,
     return SUBJ_BLANK;
   }
 
+  struct ai_state_bus *bus = (struct ai_state_bus *)AI_BUS_VA;
+  struct ai_tracker *trk = (struct ai_tracker *)AI_TRACKER_VA;
+  if (bus->magic != AI_BUS_MAGIC) {
+    ai_bus_init(bus);
+    ai_tracker_init(trk, 0);
+  }
+  uint16_t tx = 0u, ty = 0u;
+  if (ai_bus_consume_tap_target(bus, &tx, &ty)) {
+    ai_tracker_request_tap(trk, tx, ty);
+  }
+  uint8_t mode = ai_bus_get_mode(bus);
+  uint32_t now_ms = st->runs * 100u;
+
   int rc = scan_heatmap_k3(orient, luma_var, st, out);
-  save_dsp_dump(orient, luma_var, st, 1);
+  struct ai_snapshot snap;
+  if (rc == SUBJ_OK) {
+    struct ai_box det;
+    det.x0_q16 = (uint16_t)((out->x0_q16 > 65535u) ? 65535u : out->x0_q16);
+    det.y0_q16 = (uint16_t)((out->y0_q16 > 65535u) ? 65535u : out->y0_q16);
+    det.x1_q16 = (uint16_t)((out->x1_q16 > 65535u) ? 65535u : out->x1_q16);
+    det.y1_q16 = (uint16_t)((out->y1_q16 > 65535u) ? 65535u : out->y1_q16);
+    det.score = (uint16_t)((out->best_score > 1000) ? 1000 : ((out->best_score < 0) ? 500 : out->best_score));
+    det.cls = (st->last_tier == 1u) ? (uint8_t)AI_CLS_FACE_EYE : (uint8_t)AI_CLS_GENERIC;
+    det.flags = 0u;
+    ai_tracker_step(trk, &det, 1u, mode, now_ms, &snap);
+  } else {
+    ai_tracker_step(trk, 0, 0u, mode, now_ms, &snap);
+  }
+  ai_bus_publish(bus, &snap);
+
+  if (snap.primary_idx != 0xffu && snap.primary_idx < snap.box_count) {
+    const struct ai_box *pb = &snap.boxes[snap.primary_idx];
+    out->x0_q16 = pb->x0_q16;
+    out->y0_q16 = pb->y0_q16;
+    out->x1_q16 = pb->x1_q16;
+    out->y1_q16 = pb->y1_q16;
+    if (rc != SUBJ_OK && snap.track_state == AI_TRK_COASTING) {
+      out->grid_w = 12u;
+      out->grid_h = 8u;
+      out->best_index = 0u;
+      out->best_score = (int32_t)pb->score;
+      out->center_score = 0;
+      out->second_score = 0;
+      out->luma_variance = luma_var;
+      rc = SUBJ_OK;
+    }
+  }
+
+  save_dsp_dump(orient, luma_var, st, (rc == SUBJ_OK) ? 1 : 0);
   return rc;
 }
