@@ -35,6 +35,7 @@
 #define MEAN_WEIGHTS_VA       0x52960000u
 #define HEAD_WEIGHTS_VA       0x52a057c0u
 #define TENSOR_IN_VA          0x52b00000u
+#define TENSOR_IN_COL_OFF     4u          /* 06_DSP.bin reads centered cols 4..59 inside stride-64 input */
 #define HEATMAP_OUT_VA        0x52b09a00u
 #define HEATMAP_LEN           0x5400u
 #define WORK_BUF_FLUSH_LEN    0xee00u
@@ -235,7 +236,7 @@ static uint32_t prepare_tensor_and_luma_var(const uint8_t *rgb, uint32_t orient)
       else if (orient == 2u) { tr = 55u - sr; tc = 55u - sc; }
       else                   { tr = sc;       tc = 55u - sr; }
 
-      off = (tr << 6) + tc;
+      off = (tr << 6) + tc + TENSOR_IN_COL_OFF;
       plane_r[off] = (uint8_t)r;
       plane_g[off] = (uint8_t)g;
       plane_b[off] = (uint8_t)b;
@@ -670,7 +671,7 @@ static void save_dsp_dump(uint32_t orient, uint32_t luma_var,
           else if (orient == 1u) { tr = 55u - scc; tc = sr; }
           else if (orient == 2u) { tr = 55u - sr;  tc = 55u - scc; }
           else                   { tr = scc;       tc = 55u - sr; }
-          idx = (tr << 6) + tc;
+          idx = (tr << 6) + tc + TENSOR_IN_COL_OFF;
           sum_r += pr[idx];
           sum_g += pg[idx];
           sum_b += pb[idx];
