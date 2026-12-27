@@ -57,12 +57,12 @@
 #define LB_ROW_MIN            9u
 #define LB_ROW_MAX            46u
 #define LB_ACTIVE_H           38u
-#define CH1_OTHER_MAX         170u
-#define CH1_PEAK_OTHER_MAX    135u
-#define CH1_MIN_LOCAL         3u
-#define CH2_OTHER_MAX         75u
-#define CH2_MIN_LOCAL         8u
-#define LOCAL_RADIUS_CH1      6
+#define CH1_OTHER_MAX         115u
+#define CH1_PEAK_OTHER_MAX    65u
+#define CH1_MIN_LOCAL         6u
+#define CH2_OTHER_MAX         45u
+#define CH2_MIN_LOCAL         14u
+#define LOCAL_RADIUS_CH1      4
 #define LOCAL_RADIUS_CH2      8
 
 struct dsp_runtime_status {
@@ -514,7 +514,7 @@ static int scan_heatmap_k3(uint32_t orient, uint32_t luma_var,
             }
           }
         }
-        if (max_tr >= min_tr && (max_tr - min_tr + 1) >= 8 && (max_tr - min_tr) > (max_tc - min_tc)) {
+        if (max_tr >= min_tr && (max_tr - min_tr + 1) >= 14 && (max_tr - min_tr) > (max_tc - min_tc)) {
           uint32_t span_tr = (uint32_t)(max_tr - min_tr + 1);
           uint32_t band_h = dsp_udiv(span_tr * 3u, 10u);
           if (band_h < 3u) band_h = 3u;
@@ -565,10 +565,10 @@ static int scan_heatmap_k3(uint32_t orient, uint32_t luma_var,
       uint32_t span_r = (uint32_t)(max_r - min_r + 1);
       uint32_t hw = dsp_udiv(span_c * 32768u, 56u);
       uint32_t hh = dsp_udiv(span_r * 32768u, LB_ACTIVE_H);
-      if (hw < 3400u) hw = 3400u;
-      if (hw > 6500u) hw = 6500u;
-      if (hh < 4500u) hh = 4500u;
-      if (hh > 8500u) hh = 8500u;
+      if (hw < 2800u) hw = 2800u;
+      if (hw > 4600u) hw = 4600u;
+      if (hh < 3800u) hh = 3800u;
+      if (hh > 6200u) hh = 6200u;
 
       uint32_t x0 = (cx_q16 > hw) ? (cx_q16 - hw) : 0u;
       uint32_t y0 = (cy_q16 > hh) ? (cy_q16 - hh) : 0u;

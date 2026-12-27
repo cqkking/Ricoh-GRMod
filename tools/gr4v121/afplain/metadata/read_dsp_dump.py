@@ -89,9 +89,9 @@ def parse_dump(blob: bytes) -> dict:
     }
 
 
-def replay_k3_scan(o1_map: list[int], o2_map: list[int], ch1_peak: int = 135, ch1_other: int = 170,
-                   ch2_other: int = 75, ch1_min: int = 3, ch2_min: int = 8,
-                   rad_ch1: int = 6, rad_ch2: int = 8) -> dict:
+def replay_k3_scan(o1_map: list[int], o2_map: list[int], ch1_peak: int = 65, ch1_other: int = 115,
+                   ch2_other: int = 45, ch1_min: int = 6, ch2_min: int = 14,
+                   rad_ch1: int = 4, rad_ch2: int = 8) -> dict:
     """Bit-exact Python mirror of scan_heatmap_k3() in dsp_subject_net.c for instant offline tuning."""
     best1_other, best2_other = 512, 512
     best1_sr, best1_sc = 28, 28
@@ -150,8 +150,8 @@ def replay_k3_scan(o1_map: list[int], o2_map: list[int], ch1_peak: int = 135, ch
             sr_num = max(0, sum_r - sum_w * LB_ROW_MIN)
             cy_q8 = ((sr_num << 8) + (sum_w >> 1)) // sum_w
             cy_q16 = min(65535, ((cy_q8 << 8) + (H >> 1)) // H)
-            hw = max(3400, min(6500, ((max_c - min_c + 1) * 32768) // 56))
-            hh = max(4500, min(8500, ((max_r - min_r + 1) * 32768) // H))
+            hw = max(2800, min(4600, ((max_c - min_c + 1) * 32768) // 56))
+            hh = max(3800, min(6200, ((max_r - min_r + 1) * 32768) // H))
             x0, y0 = max(0, cx_q16 - hw), max(0, cy_q16 - hh)
             x1, y1 = min(65536, cx_q16 + hw), min(65536, cy_q16 + hh)
             pk_other = best1_other if tier == 1 else best2_other
