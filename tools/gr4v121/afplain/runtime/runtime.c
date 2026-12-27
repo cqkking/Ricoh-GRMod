@@ -260,7 +260,7 @@ static uint32_t face_target(struct pl_state*s,uintptr_t ops,Gr4Point*target){
  * stock face or eye when a faceFollow build sees one, otherwise onto the cell the network picks.
  * The stock tracker or continuous AF then starts from there. With no answer the frame stays where
  * the user left it. Nothing is offered to the face getter. */
-static void place_frame(struct pl_state*s,const struct s1_module_ctx*k,uint32_t mode){
+static __attribute__((unused)) void place_frame(struct pl_state*s,const struct s1_module_ctx*k,uint32_t mode){
  struct subj_result result;struct subj_header h;Gr4PointResult p;Gr4Point target;uintptr_t ops=0;uint32_t age=0,status,col,row,face=0;
  bump(&st()->point_runs);st()->point_mode=mode;
  if(!cas(&s->s1_busy,0,1)){st()->point_last=GATE_BUSY;return;}
@@ -302,7 +302,7 @@ static void place_frame(struct pl_state*s,const struct s1_module_ctx*k,uint32_t 
 static void half_press(struct pl_state*s,const struct s1_module_ctx*k,const uint32_t*r){
  struct subj_result result;struct aft_subject subject;struct aft_bbox box;uint32_t gate,age=0,status=PL_MODEL_STALE,i;
  if(r[1]!=0x42410808u)return;                  /* not the AF START send */
- if((k->reserved[1]&4u)&&(i=follow_mode())!=0){place_frame(s,k,i);return;}
+ /* Tracking AF (5) & Continuous AF (6) are left 100% native: never override user touch/track point. */
  bump(&st()->s1_runs);
  gate=mode_gate();
  if(gate==GATE_OK&&!cas(&s->s1_busy,0,1))gate=GATE_BUSY;
@@ -414,7 +414,7 @@ static uint32_t getter(struct pl_state*s,const struct s1_module_ctx*k,const uint
  if(lr==LR_CATEGORY)bump(&st()->cat_calls);
  /* faceFollow build in Follow mode: the face only decides where the tracking frame starts
   * (place_frame); stock AF keeps its ordinary tracking category instead of the face category. */
- if((k->reserved[1]&8u)&&follow_mode()==5u){s->latched=0;zero((void*)out,60);if(lr==LR_CATEGORY)bump(&st()->no_box);return 1;}
+ /* Follow mode stays completely native; getter only augments Auto-Area AF when stock FotoNation sees no face. */
  if(nonzero((const void*)out,60)){s->latched=0;bump(&st()->native_wins);return 1;}
  if(lr==LR_CATEGORY){
   s->latched=0;
@@ -516,8 +516,8 @@ static void fd_osd(struct pl_state*s,const struct s1_module_ctx*k,const uint32_t
  /* Native FotoNation frontal face/eye always wins with zero latency */
  if(r32(fd_svc,0x30u)!=0u){s->osd_valid=0u;s->osd_miss=0u;return;}
  if(mode_gate()!=GATE_OK){s->osd_valid=0u;s->osd_miss=0u;return;}
- /* Throttled background DSP inference (~6-8 Hz), mutex-free CAS against half-press */
- if((s->tick-s->osd_last_tick)>=6u&&cas(&s->s1_busy,0u,1u)){
+ /* Throttled background DSP inference (~8-10 Hz) in Auto-Area AF preview when stock FotoNation sees no face */
+ if((s->tick-s->osd_last_tick)>=4u&&cas(&s->s1_busy,0u,1u)){
   s->osd_last_tick=s->tick;
   if(newest_frame(s,&age)&&age<=PL_FRESH_TICKS){
    zero(&result,sizeof(result));
@@ -526,10 +526,15 @@ static void fd_osd(struct pl_state*s,const struct s1_module_ctx*k,const uint32_t
    if(!status)status=(uint32_t)subj_run(s->work_rgb,k->model,k->model_bytes,s->net_work,sizeof(s->net_work),&result);
    s->osd_runs++;
    if(status==SUBJ_OK){
+    struct aft_bbox pbox;struct aft_subject psubj;
     s->osd_x0=result.x0_q16;s->osd_y0=result.y0_q16;
     s->osd_x1=result.x1_q16;s->osd_y1=result.y1_q16;
     s->osd_box_tick=s->tick?s->tick:1u;
     s->osd_valid=1u;s->osd_miss=0u;s->osd_hits++;
+    pbox.left=result.x0_q16;pbox.top=result.y0_q16;pbox.right=result.x1_q16;pbox.bottom=result.y1_q16;
+    if(aft_map_bbox(&s->work_view,&pbox,&psubj)){
+     s->box_seq++;barrier();copy(&s->box,&psubj,sizeof(psubj));s->box_tick=s->osd_box_tick;s->box_seq++;barrier();
+    }
    }else{
     s->osd_miss++;
     if(s->osd_miss>=2u)s->osd_valid=0u;
