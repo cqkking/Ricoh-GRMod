@@ -96,7 +96,7 @@ void ai_tracker_init(struct ai_tracker *t, const struct ai_tracker_cfg *cfg) {
     t->cfg.alpha_min_q8   = 56u;
     t->cfg.alpha_max_q8   = 210u;
     t->cfg.speed_thr_q16  = 4500u;
-    t->cfg.coast_max_ms   = 420u;
+    t->cfg.coast_max_ms   = 320u;
     t->cfg.assoc_dist_q16 = 14000u;
   }
   t->state = AI_TRK_IDLE;
@@ -225,7 +225,7 @@ void ai_tracker_step(struct ai_tracker *t,
     }
   }
 
-  /* 4. If idle, acquire highest-priority qualifying subject */
+  /* 4. If idle, acquire highest-priority qualifying subject (Phase 3: 2-frame confirm in LiveView) */
   if (t->state == AI_TRK_IDLE && cand_count > 0u) {
     uint32_t best_rank = 0u;
     for (uint8_t i = 0; i < cand_count; i++) {
@@ -237,17 +237,44 @@ void ai_tracker_step(struct ai_tracker *t,
       }
     }
     if (best_idx >= 0) {
-      t->cx_q16 = cand_cx[best_idx];
-      t->cy_q16 = cand_cy[best_idx];
-      t->w_q16 = cand_w[best_idx];
-      t->h_q16 = cand_h[best_idx];
-      t->vx_q16 = 0;
-      t->vy_q16 = 0;
-      t->locked_cls = out->boxes[best_idx].cls;
-      t->locked_score = out->boxes[best_idx].score;
-      t->last_seen_ms = now_ms;
-      t->state = AI_TRK_LOCKED;
+      int confirmed = 0;
+      if (t->frame_id == 1u) {
+        confirmed = 1;
+      } else if (t->pending_valid) {
+        int32_t pd = iabs32(cand_cx[best_idx] - t->pending_cx_q16) +
+                     iabs32(cand_cy[best_idx] - t->pending_cy_q16);
+        if (pd <= (int32_t)t->cfg.assoc_dist_q16) {
+          confirmed = 1;
+        }
+      }
+      if (confirmed) {
+        t->cx_q16 = (t->pending_valid && t->frame_id > 1u)
+                      ? ((t->pending_cx_q16 + cand_cx[best_idx]) >> 1)
+                      : cand_cx[best_idx];
+        t->cy_q16 = (t->pending_valid && t->frame_id > 1u)
+                      ? ((t->pending_cy_q16 + cand_cy[best_idx]) >> 1)
+                      : cand_cy[best_idx];
+        t->w_q16 = cand_w[best_idx];
+        t->h_q16 = cand_h[best_idx];
+        t->vx_q16 = 0;
+        t->vy_q16 = 0;
+        t->locked_cls = out->boxes[best_idx].cls;
+        t->locked_score = out->boxes[best_idx].score;
+        t->last_seen_ms = now_ms;
+        t->pending_valid = 0u;
+        t->state = AI_TRK_LOCKED;
+      } else {
+        t->pending_valid = 1u;
+        t->pending_cls = out->boxes[best_idx].cls;
+        t->pending_cx_q16 = cand_cx[best_idx];
+        t->pending_cy_q16 = cand_cy[best_idx];
+        best_idx = -1;
+      }
+    } else {
+      t->pending_valid = 0u;
     }
+  } else if (t->state == AI_TRK_IDLE) {
+    t->pending_valid = 0u;
   }
 
   /* 5. Emit smoothed primary box */

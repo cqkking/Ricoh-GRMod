@@ -40,6 +40,11 @@ struct ai_tracker {
   uint8_t  tap_pending;
   uint16_t tap_x_q16;
   uint16_t tap_y_q16;
+  /* Phase 3: 2-frame temporal confirmation before IDLE -> LOCKED */
+  uint8_t  pending_valid;
+  uint8_t  pending_cls;
+  int32_t  pending_cx_q16;
+  int32_t  pending_cy_q16;
 };
 
 void ai_tracker_init(struct ai_tracker *t, const struct ai_tracker_cfg *cfg);

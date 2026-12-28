@@ -57,9 +57,9 @@
 #define LB_ROW_MIN            9u
 #define LB_ROW_MAX            46u
 #define LB_ACTIVE_H           38u
-#define CH1_OTHER_MAX         115u
-#define CH1_PEAK_OTHER_MAX    65u
-#define CH1_MIN_LOCAL         6u
+#define CH1_OTHER_MAX         130u
+#define CH1_PEAK_OTHER_MAX    85u
+#define CH1_MIN_LOCAL         3u
 #define CH2_OTHER_MAX         45u
 #define CH2_MIN_LOCAL         14u
 #define LOCAL_RADIUS_CH1      4
@@ -797,6 +797,9 @@ int subj_run(const uint8_t *rgb, const uint8_t *model, uint32_t model_bytes,
       out->luma_variance = luma_var;
       rc = SUBJ_OK;
     }
+  } else if (rc == SUBJ_OK) {
+    /* Phase 3: 2-frame temporal confirmation pending -> suppress 1-frame flash */
+    rc = SUBJ_BLANK;
   }
 
   save_dsp_dump(orient, luma_var, st, (rc == SUBJ_OK) ? 1 : 0);
