@@ -22,6 +22,7 @@ struct ai_tracker_cfg {
   uint16_t speed_thr_q16;     /* Motion speed reaching alpha_max (default 4500 ~= 7% frame) */
   uint16_t coast_max_ms;      /* Max occlusion coasting window in ms (default 420 ms) */
   uint16_t assoc_dist_q16;    /* Max center distance for same-target match (default 14000) */
+  uint16_t fast_acquire_score;/* High-confidence 1-frame instant lock threshold (default 860, b1<=35) */
 };
 
 struct ai_tracker {

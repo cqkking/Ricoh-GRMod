@@ -57,13 +57,21 @@
 #define LB_ROW_MIN            9u
 #define LB_ROW_MAX            46u
 #define LB_ACTIVE_H           38u
-#define CH1_OTHER_MAX         130u
-#define CH1_PEAK_OTHER_MAX    85u
-#define CH1_MIN_LOCAL         3u
-#define CH2_OTHER_MAX         45u
-#define CH2_MIN_LOCAL         14u
-#define LOCAL_RADIUS_CH1      4
-#define LOCAL_RADIUS_CH2      8
+#define CH1_OTHER_MAX               130u
+#define CH1_PEAK_OTHER_MAX          85u
+#define CH1_MAINTAIN_PEAK_OTHER_MAX 95u
+#define CH1_MIN_LOCAL               3u
+#define CH2_OTHER_MAX               45u
+#define CH2_MAINTAIN_PEAK_OTHER_MAX 55u
+#define CH2_MIN_LOCAL               14u
+#define LOCAL_RADIUS_CH1            4
+#define LOCAL_RADIUS_CH2            8
+#define HYST_WIN_R                  8
+#define HYST_WIN_C                  10
+#define HYST_SWITCH_MARGIN_CH1      25u
+#define HYST_SWITCH_MAX_OTHER_CH1   45u
+#define HYST_SWITCH_MARGIN_CH2      15u
+#define HYST_SWITCH_MAX_OTHER_CH2   25u
 
 struct dsp_runtime_status {
   uint32_t magic;
@@ -395,19 +403,36 @@ static int run_dsp_inference(volatile struct dsp_runtime_status *st) {
 }
 
 static int scan_heatmap_k3(uint32_t orient, uint32_t luma_var,
+                           const struct ai_tracker *trk,
                            volatile struct dsp_runtime_status *st,
                            struct subj_result *out) {
   const volatile int16_t *hm0 = (const volatile int16_t *)(HEATMAP_OUT_VA + 0x0000u);
   const volatile int16_t *hm1 = (const volatile int16_t *)(HEATMAP_OUT_VA + 0x1c00u);
   const volatile int16_t *hm2 = (const volatile int16_t *)(HEATMAP_OUT_VA + 0x3800u);
 
+  int has_lock = (trk != 0 &&
+                  (trk->state == AI_TRK_LOCKED || trk->state == AI_TRK_COASTING));
+  int32_t pred_sr = 28, pred_sc = 28;
+  if (has_lock) {
+    int32_t pred_cx = trk->cx_q16 + (trk->vx_q16 >> 1);
+    int32_t pred_cy = trk->cy_q16 + (trk->vy_q16 >> 1);
+    if (pred_cx < 0) pred_cx = 0; else if (pred_cx > 65535) pred_cx = 65535;
+    if (pred_cy < 0) pred_cy = 0; else if (pred_cy > 65535) pred_cy = 65535;
+    pred_sc = (pred_cx * 56) >> 16;
+    pred_sr = (int32_t)LB_ROW_MIN + ((pred_cy * (int32_t)LB_ACTIVE_H) >> 16);
+  }
+
   uint32_t best1_other = 512u, best2_other = 512u;
   int32_t  best1_sr = 28, best1_sc = 28, best2_sr = 28, best2_sc = 28;
+  uint32_t loc1_other = 512u, loc2_other = 512u;
+  int32_t  loc1_sr = 28, loc1_sc = 28, loc2_sr = 28, loc2_sc = 28;
   uint32_t ar, sc;
 
-  /* Pass 1: find best Ch1 (head/face) and Ch2 (body) peaks inside active 56x38 letterbox */
+  /* Pass 1: find global peaks AND spatial-hysteresis local peaks near locked target */
   for (ar = 0u; ar < LB_ACTIVE_H; ar++) {
     uint32_t sr = LB_ROW_MIN + ar;
+    int32_t dr = (int32_t)sr - pred_sr;
+    if (dr < 0) dr = -dr;
     for (sc = 0u; sc < 56u; sc++) {
       uint32_t tr, tc, idx;
       if (orient == 0u)      { tr = sr;       tc = sc; }
@@ -416,23 +441,56 @@ static int scan_heatmap_k3(uint32_t orient, uint32_t luma_var,
       else                   { tr = sc;       tc = 55u - sr; }
       idx = (tr << 6) + tc;
 
+      int32_t dc = (int32_t)sc - pred_sc;
+      if (dc < 0) dc = -dc;
+      int in_hyst = (has_lock && dr <= HYST_WIN_R && dc <= HYST_WIN_C);
+
       int32_t v0 = hm0[idx], v1 = hm1[idx], v2 = hm2[idx];
       uint32_t o1 = softmax_other(v1, v0, v2);
       if (o1 <= CH1_PEAK_OTHER_MAX && o1 < best1_other) {
         best1_other = o1; best1_sr = (int32_t)sr; best1_sc = (int32_t)sc;
       }
+      if (in_hyst && o1 <= CH1_MAINTAIN_PEAK_OTHER_MAX && o1 < loc1_other) {
+        loc1_other = o1; loc1_sr = (int32_t)sr; loc1_sc = (int32_t)sc;
+      }
       uint32_t o2 = softmax_other(v2, v0, v1);
       if (o2 <= CH2_OTHER_MAX && o2 < best2_other) {
         best2_other = o2; best2_sr = (int32_t)sr; best2_sc = (int32_t)sc;
       }
+      if (in_hyst && o2 <= CH2_MAINTAIN_PEAK_OTHER_MAX && o2 < loc2_other) {
+        loc2_other = o2; loc2_sr = (int32_t)sr; loc2_sc = (int32_t)sc;
+      }
+    }
+  }
+
+  /* Spatial hysteresis selection: keep locked-region peak unless a strong distant target
+   * clearly beats it by HYST_SWITCH_MARGIN (prevents edge-clutter focus stealing). */
+  if (has_lock && loc1_other <= CH1_MAINTAIN_PEAK_OTHER_MAX) {
+    int strong_override = (best1_other <= HYST_SWITCH_MAX_OTHER_CH1 &&
+                           best1_other + HYST_SWITCH_MARGIN_CH1 < loc1_other);
+    if (!strong_override) {
+      best1_other = loc1_other;
+      best1_sr = loc1_sr;
+      best1_sc = loc1_sc;
+    }
+  }
+  if (has_lock && loc2_other <= CH2_MAINTAIN_PEAK_OTHER_MAX) {
+    int strong_override = (best2_other <= HYST_SWITCH_MAX_OTHER_CH2 &&
+                           best2_other + HYST_SWITCH_MARGIN_CH2 < loc2_other);
+    if (!strong_override) {
+      best2_other = loc2_other;
+      best2_sr = loc2_sr;
+      best2_sc = loc2_sc;
     }
   }
 
   /* Pass 2: 2-iteration probability-weighted local centroid (Ch1 strict priority over Ch2) */
   uint32_t tier;
   for (tier = 1u; tier <= 2u; tier++) {
-    if (tier == 1u && best1_other > CH1_PEAK_OTHER_MAX) continue;
-    if (tier == 2u && best2_other > CH2_OTHER_MAX) continue;
+    uint32_t ch1_lim = has_lock ? CH1_MAINTAIN_PEAK_OTHER_MAX : CH1_PEAK_OTHER_MAX;
+    uint32_t ch2_lim = has_lock ? CH2_MAINTAIN_PEAK_OTHER_MAX : CH2_OTHER_MAX;
+    if (tier == 1u && best1_other > ch1_lim) continue;
+    if (tier == 2u && best2_other > ch2_lim) continue;
 
     int32_t cr = (tier == 1u) ? best1_sr : best2_sr;
     int32_t cc = (tier == 1u) ? best1_sc : best2_sc;
@@ -764,15 +822,18 @@ int subj_run(const uint8_t *rgb, const uint8_t *model, uint32_t model_bytes,
   uint8_t mode = ai_bus_get_mode(bus);
   uint32_t now_ms = st->runs * 100u;
 
-  int rc = scan_heatmap_k3(orient, luma_var, st, out);
+  int rc = scan_heatmap_k3(orient, luma_var, trk, st, out);
   struct ai_snapshot snap;
   if (rc == SUBJ_OK) {
     struct ai_box det;
+    uint32_t pk_other = st->last_other;
+    uint32_t conf = (pk_other < 256u) ? (((256u - pk_other) * 1000u) >> 8) : 0u;
+    if (conf > 1000u) conf = 1000u;
     det.x0_q16 = (uint16_t)((out->x0_q16 > 65535u) ? 65535u : out->x0_q16);
     det.y0_q16 = (uint16_t)((out->y0_q16 > 65535u) ? 65535u : out->y0_q16);
     det.x1_q16 = (uint16_t)((out->x1_q16 > 65535u) ? 65535u : out->x1_q16);
     det.y1_q16 = (uint16_t)((out->y1_q16 > 65535u) ? 65535u : out->y1_q16);
-    det.score = (uint16_t)((out->best_score > 1000) ? 1000 : ((out->best_score < 0) ? 500 : out->best_score));
+    det.score = (uint16_t)conf;
     det.cls = (st->last_tier == 1u) ? (uint8_t)AI_CLS_FACE_EYE : (uint8_t)AI_CLS_GENERIC;
     det.flags = 0u;
     ai_tracker_step(trk, &det, 1u, mode, now_ms, &snap);

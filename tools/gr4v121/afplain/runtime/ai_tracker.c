@@ -98,6 +98,7 @@ void ai_tracker_init(struct ai_tracker *t, const struct ai_tracker_cfg *cfg) {
     t->cfg.speed_thr_q16  = 4500u;
     t->cfg.coast_max_ms   = 320u;
     t->cfg.assoc_dist_q16 = 14000u;
+    t->cfg.fast_acquire_score = 860u;
   }
   t->state = AI_TRK_IDLE;
 }
@@ -238,7 +239,9 @@ void ai_tracker_step(struct ai_tracker *t,
     }
     if (best_idx >= 0) {
       int confirmed = 0;
-      if (t->frame_id == 1u) {
+      if (t->frame_id == 1u ||
+          (t->cfg.fast_acquire_score > 0u &&
+           out->boxes[best_idx].score >= t->cfg.fast_acquire_score)) {
         confirmed = 1;
       } else if (t->pending_valid) {
         int32_t pd = iabs32(cand_cx[best_idx] - t->pending_cx_q16) +
